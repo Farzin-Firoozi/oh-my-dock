@@ -44,8 +44,38 @@ public enum DockDomainIOError: Error, Equatable, Sendable {
     case liveDomainRefusedUnderPlistOverride
 }
 
+public enum ProcessRunnerError: Error, Equatable, LocalizedError, Sendable {
+    /// The command was still running after `seconds` and was terminated.
+    case timedOut(executablePath: String, seconds: Int)
+
+    public var errorDescription: String? {
+        switch self {
+        case let .timedOut(path, seconds):
+            "\(path) did not finish within \(seconds) seconds and was stopped."
+        }
+    }
+}
+
+/// Runs a command and waits for it, and for its output, without blocking a thread of the
+/// concurrency pool.
+///
+/// A command that is still running after `timeout` is terminated (then killed) and reported as
+/// `ProcessRunnerError.timedOut`: a hung `dockutil` or `defaults` must not hold an apply, and the
+/// locks it runs under, forever. The commands run here take well under a second.
+///
+/// Output is read until the pipes close. A process the command started and left running keeps
+/// them open, so after the command itself has exited the read goes on for `outputGrace` at most.
+///
+/// Cancelling the calling task does not stop the command: it is one step of a write, and the
+/// caller decides what to do once that step has finished (roll back, mostly).
 public struct FoundationProcessRunner: ProcessRunner {
-    public init() {}
+    public let timeout: Duration
+    public let outputGrace: Duration
+
+    public init(timeout: Duration = .seconds(60), outputGrace: Duration = .seconds(2)) {
+        self.timeout = timeout
+        self.outputGrace = outputGrace
+    }
 
     public func run(executableURL: URL, arguments: [String]) async throws -> ProcessResult {
         let process = Process()
@@ -55,12 +85,40 @@ public struct FoundationProcessRunner: ProcessRunner {
         process.arguments = arguments
         process.standardOutput = standardOutput
         process.standardError = standardError
+        let exit = ProcessExit()
+        process.terminationHandler = { _ in exit.signal() }
 
-        try process.run()
-        async let outputData = Self.readToEnd(of: standardOutput.fileHandleForReading)
-        async let errorData = Self.readToEnd(of: standardError.fileHandleForReading)
-        process.waitUntilExit()
+        let output = PipeCapture(standardOutput)
+        let errors = PipeCapture(standardError)
+        do {
+            try process.run()
+        } catch {
+            output.stop()
+            errors.stop()
+            throw error
+        }
+        let running = RunningProcess(process)
+        let timeout = timeout
+        let watchdog = Task.detached {
+            guard (try? await Task.sleep(for: timeout)) != nil else { return false }
+            running.terminate()
+            // SIGTERM is a request; a command that ignores it is killed.
+            if (try? await Task.sleep(for: .seconds(2))) != nil { running.kill() }
+            return true
+        }
+        await exit.wait()
+        watchdog.cancel()
+        // A command that exited by itself just as the watchdog fired did not time out.
+        let timedOut = await watchdog.value && process.terminationReason == .uncaughtSignal
+        async let outputData = output.collected(grace: outputGrace)
+        async let errorData = errors.collected(grace: outputGrace)
         let (capturedOutput, capturedError) = await (outputData, errorData)
+        if timedOut {
+            throw ProcessRunnerError.timedOut(
+                executablePath: executableURL.path,
+                seconds: Int(timeout.components.seconds)
+            )
+        }
         let stdout = String(decoding: capturedOutput, as: UTF8.self)
         let stderr = String(decoding: capturedError, as: UTF8.self)
 
@@ -73,10 +131,109 @@ public struct FoundationProcessRunner: ProcessRunner {
         )
     }
 
-    private static func readToEnd(of fileHandle: FileHandle) async -> Data {
-        await Task.detached {
-            fileHandle.readDataToEndOfFile()
-        }.value
+}
+
+/// Gathers what a pipe delivers as it arrives, so no thread sits blocked in `read`.
+private final class PipeCapture: @unchecked Sendable {
+    private let handle: FileHandle
+    private let lock = NSLock()
+    private var data = Data()
+    private var ended = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    init(_ pipe: Pipe) {
+        handle = pipe.fileHandleForReading
+        handle.readabilityHandler = { [self] handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                // End of file: every writer has closed the pipe.
+                handle.readabilityHandler = nil
+                end()
+            } else {
+                lock.withLock { data.append(chunk) }
+            }
+        }
+    }
+
+    /// Everything read once the pipe has closed, or what has arrived `grace` from now.
+    func collected(grace: Duration) async -> Data {
+        let giveUp = Task.detached { [self] in
+            if (try? await Task.sleep(for: grace)) != nil { end() }
+        }
+        await waitForEnd()
+        giveUp.cancel()
+        stop()
+        return lock.withLock { data }
+    }
+
+    func stop() {
+        handle.readabilityHandler = nil
+    }
+
+    private func end() {
+        lock.lock()
+        ended = true
+        let waiter = waiter
+        self.waiter = nil
+        lock.unlock()
+        waiter?.resume()
+    }
+
+    private func waitForEnd() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if ended {
+                lock.unlock()
+                continuation.resume()
+                return
+            }
+            waiter = continuation
+            lock.unlock()
+        }
+    }
+}
+
+/// Resumes its waiter when the process has exited, whichever comes first.
+private final class ProcessExit: @unchecked Sendable {
+    private let lock = NSLock()
+    private var exited = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func signal() {
+        lock.lock()
+        exited = true
+        let waiter = waiter
+        self.waiter = nil
+        lock.unlock()
+        waiter?.resume()
+    }
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if exited {
+                lock.unlock()
+                continuation.resume()
+                return
+            }
+            waiter = continuation
+            lock.unlock()
+        }
+    }
+}
+
+/// `Process` is not `Sendable`; the watchdog only ever signals it, which is thread-safe.
+private final class RunningProcess: @unchecked Sendable {
+    private let process: Process
+
+    init(_ process: Process) { self.process = process }
+
+    func terminate() {
+        if process.isRunning { process.terminate() }
+    }
+
+    func kill() {
+        if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL) }
     }
 }
 

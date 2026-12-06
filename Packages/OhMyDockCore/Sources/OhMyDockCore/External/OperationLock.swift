@@ -22,6 +22,8 @@ public final class OperationLock: @unchecked Sendable {
     private var previewFD: Int32 = -1
     private var previewExclusiveHeld = false
     private var operationExclusiveHeld = false
+    /// Shared (read) holders in this process. They share one fcntl lock, released by the last.
+    private var operationSharedHolders = 0
 
     public init(supportRoot: URL, fileManager: FileManager = .default) throws {
         let root = supportRoot.standardizedFileURL
@@ -78,8 +80,7 @@ public final class OperationLock: @unchecked Sendable {
         let previewFD = try takePreview()
         let operationFD = try openPersistentOperation()
         do {
-            try await acquire(fd: operationFD, type: Int16(F_WRLCK), timeout: timeout, reason: .operationLock)
-            markOperationExclusiveHeld(true)
+            try await acquireExclusiveOperation(fd: operationFD, timeout: timeout)
             defer {
                 markOperationExclusiveHeld(false)
                 unlock(fd: operationFD)
@@ -103,8 +104,7 @@ public final class OperationLock: @unchecked Sendable {
             throw OperationLockError.busy(reason: .previewActive)
         }
         let fd = try openPersistentOperation()
-        try await acquire(fd: fd, type: Int16(F_WRLCK), timeout: timeout, reason: .operationLock)
-        markOperationExclusiveHeld(true)
+        try await acquireExclusiveOperation(fd: fd, timeout: timeout)
         defer {
             markOperationExclusiveHeld(false)
             unlock(fd: fd)
@@ -122,8 +122,7 @@ public final class OperationLock: @unchecked Sendable {
             throw OperationLockError.busy(reason: .previewActive)
         }
         let fd = try openPersistentOperation()
-        try await acquire(fd: fd, type: Int16(F_WRLCK), timeout: timeout, reason: .operationLock)
-        markOperationExclusiveHeld(true)
+        try await acquireExclusiveOperation(fd: fd, timeout: timeout)
         defer {
             markOperationExclusiveHeld(false)
             unlock(fd: fd)
@@ -136,8 +135,8 @@ public final class OperationLock: @unchecked Sendable {
         _ body: @Sendable () async throws -> T
     ) async throws -> T {
         let fd = try openPersistentOperation()
-        try await acquire(fd: fd, type: Int16(F_RDLCK), timeout: timeout, reason: .operationLock)
-        defer { unlock(fd: fd) }
+        try await acquireSharedOperation(fd: fd, timeout: timeout)
+        defer { releaseSharedOperation(fd: fd) }
         return try await body()
     }
 
@@ -153,8 +152,7 @@ public final class OperationLock: @unchecked Sendable {
         let previewFD = try takePreview()
         let operationFD = try openPersistentOperation()
         do {
-            try await acquire(fd: operationFD, type: Int16(F_WRLCK), timeout: timeout, reason: .operationLock)
-            markOperationExclusiveHeld(true)
+            try await acquireExclusiveOperation(fd: operationFD, timeout: timeout)
             defer {
                 markOperationExclusiveHeld(false)
                 unlock(fd: operationFD)
@@ -291,6 +289,62 @@ public final class OperationLock: @unchecked Sendable {
             try await Task.sleep(for: .milliseconds(50))
         }
         throw OperationLockError.busy(reason: reason)
+    }
+
+    /// Takes the operation lock exclusively and sets the in-process flag, as one step. fcntl
+    /// locks never conflict within a process, so without the flag a second exclusive holder in
+    /// this process would "acquire" at once, run alongside the first, and release the file lock
+    /// for both when it finished. With it, the second waits like another process would.
+    private func acquireExclusiveOperation(fd: Int32, timeout: Duration) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while true {
+            let taken = lock.withLock { () -> Bool in
+                guard !operationExclusiveHeld, operationSharedHolders == 0,
+                      tryAcquire(fd: fd, type: Int16(F_WRLCK), wait: false)
+                else { return false }
+                operationExclusiveHeld = true
+                return true
+            }
+            if taken { return }
+            guard timeout != .zero, ContinuousClock.now < deadline else {
+                throw OperationLockError.busy(reason: .operationLock)
+            }
+            try Task.checkCancellation()
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    /// Takes the operation lock shared. Within this process a read lock on the same descriptor
+    /// would *replace* an exclusive lock held here (and its unlock would drop it), so a reader
+    /// waits for an in-process exclusive holder, and readers count themselves so that only the
+    /// last one out unlocks.
+    private func acquireSharedOperation(fd: Int32, timeout: Duration) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while true {
+            let taken = lock.withLock { () -> Bool in
+                guard !operationExclusiveHeld else { return false }
+                if operationSharedHolders == 0,
+                   !tryAcquire(fd: fd, type: Int16(F_RDLCK), wait: false)
+                {
+                    return false
+                }
+                operationSharedHolders += 1
+                return true
+            }
+            if taken { return }
+            guard timeout != .zero, ContinuousClock.now < deadline else {
+                throw OperationLockError.busy(reason: .operationLock)
+            }
+            try Task.checkCancellation()
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    private func releaseSharedOperation(fd: Int32) {
+        lock.withLock {
+            operationSharedHolders -= 1
+            if operationSharedHolders == 0 { unlock(fd: fd) }
+        }
     }
 
     private func tryAcquire(fd: Int32, type: Int16, wait: Bool) -> Bool {

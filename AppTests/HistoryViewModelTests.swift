@@ -203,4 +203,42 @@ private func snapshot(pinned: Bool = false) -> Snapshot {
         await model.setPinned(true, for: item)
         #expect(signals == 2)
     }
+
+
+    /// After a restore the Dock no longer shows the profile applied last.
+    @Test func restoringClearsTheActiveProfileRecord() async {
+        let item = snapshot()
+        let record = InMemoryActiveProfileRecord(UUID())
+        let model = HistoryViewModel(history: FakeHistory([item]), activeRecord: record)
+
+        await model.perform(.restore(item))
+
+        #expect(model.errorMessage == nil)
+        #expect(record.load() == nil)
+    }
+
+    @Test func aFailedRestoreKeepsTheActiveProfileRecord() async {
+        let item = snapshot()
+        let active = UUID()
+        let record = InMemoryActiveProfileRecord(active)
+        let history = FakeHistory([item])
+        await history.fail(with: HistoryBoom())
+        let model = HistoryViewModel(history: history, activeRecord: record)
+
+        await model.perform(.restore(item))
+
+        #expect(model.errorMessage != nil)
+        #expect(record.load() == active)
+    }
+
+    @Test func deletingASnapshotKeepsTheActiveProfileRecord() async {
+        let item = snapshot()
+        let active = UUID()
+        let record = InMemoryActiveProfileRecord(active)
+        let model = HistoryViewModel(history: FakeHistory([item]), activeRecord: record)
+
+        await model.perform(.delete(item))
+
+        #expect(record.load() == active)
+    }
 }

@@ -8,7 +8,7 @@ enum CLIEnvironment {
         let snapshots = try DockPlistOverrideServices.makeSnapshotStore()
         let dockutil = resolveDockutilURL()
         let backend = try makeBackend(dockutil: dockutil)
-        let restarter: any DockRestarting = plistOverrideActive ? NoOpDockRestarter() : LiveDockRestarter()
+        let restarter: any DockRestarting = plistOverrideActive ? NoOpDockRestarter() : LiveDockRestarter(dockProcess: LiveDockProcessProbe())
         let prefsWriter = try DockPlistOverrideServices.makePrefsWriter()
         let switcher = AppSwitcher(
             provider: LiveRunningApps(),

@@ -265,6 +265,33 @@ private func makeRouter(
         #expect(ExternalControlMode.read(from: defaults) == .denied)
     }
 
+    /// The calling app waits on its x-error callback; a declined prompt has to answer it.
+    @Test @MainActor func askConsentDenyAnswersTheErrorCallback() async {
+        let center = FakeCommandCenter(defaultResult: okApplyResult())
+        let opener = FakeURLOpener()
+        let consent = FakeConsent()
+        consent.allow = false
+        let defaults = UserDefaults(suiteName: "ohmydock-url-tests-\(UUID().uuidString)")!
+        ExternalControlMode.write(.ask, to: defaults)
+        consent.defaults = defaults
+        let router = OhMyDockURLRouter(
+            commandCenter: center,
+            gate: DockOperationGate(),
+            opener: opener,
+            consent: consent,
+            confirm: FakeURLConfirm(),
+            messaging: FakeURLMessaging(),
+            profileNameExists: { _ in false },
+            defaults: defaults
+        )
+
+        await router.handle(URL(string: "ohmydock://apply?profile=Work&x-error=myapp://err")!)
+
+        #expect(center.requests.isEmpty)
+        #expect(opener.opened.count == 1)
+        #expect(opener.opened.contains { $0.absoluteString.contains("errorCode=externalControlDenied") })
+    }
+
     @Test @MainActor func importReturnsNotImplemented() async {
         let center = FakeCommandCenter(defaultResult: okApplyResult())
         let opener = FakeURLOpener()

@@ -72,10 +72,20 @@ final class DockOperationGate {
     }
 
     /// Serializes profile store writes with the cross-process `operation.lock`.
+    ///
+    /// A store write does not touch the Dock, so a Dock-preferences preview does not refuse it:
+    /// the editor stays usable while its own preview is up. While a Dock change of this app or of
+    /// the CLI holds the operation lock, the write waits for it instead of failing.
     func withExclusiveStoreWrite<T>(
         _ body: @MainActor () async throws -> T
     ) async throws -> T {
-        try await fileLocks.withExclusiveOperationUI(timeout: .seconds(180), refuseWhenPreviewHeld: true, body)
+        try await fileLocks.withExclusiveOperationUI(timeout: .seconds(180), refuseWhenPreviewHeld: false, body)
+    }
+
+    /// Resolves once no operation holds the UI mutex (at once when it is free).
+    func waitUntilIdle() async {
+        guard isBusy else { return }
+        await run("Finishing") {}
     }
 
     /// UI mutex through preview and confirmation, then cross-process locks only for `mutate`.

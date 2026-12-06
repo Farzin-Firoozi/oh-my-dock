@@ -1145,6 +1145,98 @@ private func eventually(_ condition: () -> Bool) async -> Bool {
         changes.notify()
         #expect(await eventually { model.undoTarget == nil })
     }
+
+    /// Return plus a click on Save: both must not pass the name check and store the name twice.
+    @Test func savingTwiceAtOnceStoresOneProfile() async {
+        let library = FakeLibrary()
+        let model = makeModel(library: library, dock: FakeDockBackend(state: DockState(apps: [safari])))
+
+        async let first = model.saveCurrentDock(as: "Focus")
+        async let second = model.saveCurrentDock(as: "Focus")
+        let results = await [first, second]
+
+        #expect(results.filter { $0 }.count == 1)
+        #expect(await library.stored.map(\.name) == ["Focus"])
+        #expect(!model.isBusy)
+    }
+
+    @Test func aRefusedNameLeavesTheModelIdle() async {
+        let model = makeModel(library: FakeLibrary([profile("Focus")]))
+
+        #expect(await model.saveCurrentDock(as: "focus") == false)
+
+        #expect(!model.isBusy)
+        #expect(model.banner?.kind == .failure)
+    }
+
+    // MARK: Active profile recorded by another writer
+
+    /// A Shortcut, a URL or the CLI applies a profile and records it; the menu bar must not keep
+    /// marking the one it applied itself.
+    @Test func refreshAdoptsTheActiveProfileAnotherWriterRecorded() async {
+        // Same tiles, so only the record can tell which one is on the Dock.
+        let work = profile("Work", apps: [safari])
+        let home = profile("Home", apps: [safari])
+        let record = InMemoryActiveProfileRecord(work.id)
+        let model = makeModel(
+            library: FakeLibrary([home, work]),
+            dock: FakeDockBackend(state: DockState(apps: [safari])),
+            activeRecord: record
+        )
+        await model.refresh()
+        #expect(model.activeProfileID == work.id)
+
+        record.save(home.id)
+        await model.refresh()
+
+        #expect(model.activeProfileID == home.id)
+        // Adopting the record writes nothing back.
+        #expect(record.load() == home.id)
+    }
+
+    @Test func refreshDropsTheActiveProfileWhenTheRecordWasCleared() async {
+        let work = profile("Work", apps: [safari])
+        let home = profile("Home", apps: [safari])
+        let record = InMemoryActiveProfileRecord(work.id)
+        let model = makeModel(
+            library: FakeLibrary([home, work]),
+            dock: FakeDockBackend(state: DockState(apps: [safari])),
+            activeRecord: record
+        )
+        await model.refresh()
+        #expect(model.activeProfileID == work.id)
+
+        record.save(nil)
+        await model.refresh()
+
+        // No record: the first matching profile by name order, as on a fresh install.
+        #expect(model.activeProfileID == home.id)
+        #expect(record.load() == nil)
+    }
+
+    /// The profile being switched away from scopes which apps may be quit: it has to be the one
+    /// that is really on the Dock, even when no refresh ran since another writer applied it.
+    @Test func applySwitchesAwayFromTheProfileAnotherWriterApplied() async {
+        let work = profile("Work", apps: [safari])
+        let home = profile("Home", apps: [notes])
+        let play = profile("Play", apps: [app("com.test.game", "Game")])
+        let record = InMemoryActiveProfileRecord(work.id)
+        let applier = FakeApplier { _, _ in .applied(report()) }
+        // The Dock matches no profile, so the record alone names the previous one.
+        let model = makeModel(
+            library: FakeLibrary([home, play, work]),
+            dock: FakeDockBackend(state: DockState(apps: [safari, notes])),
+            applier: applier,
+            activeRecord: record
+        )
+        await model.refresh()
+
+        record.save(home.id)
+        await model.performApply(play)
+
+        #expect(await applier.sources == ["Home"])
+        #expect(record.load() == play.id)
+    }
 }
 
 /// One-shot latch for holding a fake operation open.

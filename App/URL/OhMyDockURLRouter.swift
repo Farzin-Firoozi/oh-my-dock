@@ -127,6 +127,14 @@ final class OhMyDockURLRouter {
             return true
         case .ask:
             let allowed = await consent.requestExternalControlConsent()
+            if !allowed {
+                // The calling app is waiting on its x-error callback, as when control is denied.
+                emitError(
+                    parsed: parsed,
+                    code: "externalControlDenied",
+                    message: "External control was not allowed."
+                )
+            }
             return allowed
         }
     }

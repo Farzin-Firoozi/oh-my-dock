@@ -219,10 +219,10 @@ final class PrefsPanelViewModel: PreviewReverting {
                 ? Message(kind: .info, text: "The Dock already uses these preferences.")
                 : nil
         } catch OperationLockError.busy {
-            endPreviewFileLockIfNeeded()
+            endPreviewFileLockUnlessPreviewing()
             message = Message(kind: .error, text: DockOperationGate.previewActiveMessage)
         } catch {
-            endPreviewFileLockIfNeeded()
+            endPreviewFileLockUnlessPreviewing()
             message = Message(kind: .error, text: Self.describe(error))
         }
     }
@@ -280,6 +280,17 @@ final class PrefsPanelViewModel: PreviewReverting {
     private func setMayHavePreviewedValues(_ next: Bool) {
         mayHavePreviewedValues = next
         gate.isPreviewActive = isPreviewing || previewFileLockHeld
+    }
+
+    /// After a failed preview. When previewed values are (or may be) still on the Dock, because
+    /// taking the old preview back failed or the new one could not be rolled back, the file lock
+    /// stays: it is what keeps the CLI from applying over a Dock that is still to be reverted.
+    private func endPreviewFileLockUnlessPreviewing() {
+        guard !isPreviewing else {
+            gate.isPreviewActive = true
+            return
+        }
+        endPreviewFileLockIfNeeded()
     }
 
     private func endPreviewFileLockIfNeeded() {

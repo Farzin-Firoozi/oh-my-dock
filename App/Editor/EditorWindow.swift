@@ -27,6 +27,7 @@ struct EditorWindow: View {
     @State private var departure: Departure?
     private let quit: PreviewQuitCoordinator
     private let activate: (UUID) -> Void
+    private let activationBlocked: (String) -> Void
     @AppStorage(MockupSettingsStore.plainStripKey) private var plainStrip = false
 
     /// The store is the app-wide `ProfileStore`, so editor edits and other writers see the same files.
@@ -37,10 +38,12 @@ struct EditorWindow: View {
         gate: DockOperationGate,
         profileStoreChanges: DockChangeSignal,
         quit: PreviewQuitCoordinator,
-        activate: @escaping (UUID) -> Void
+        activate: @escaping (UUID) -> Void,
+        activationBlocked: @escaping (String) -> Void = { _ in }
     ) {
         self.quit = quit
         self.activate = activate
+        self.activationBlocked = activationBlocked
         let editor = EditorViewModel(store: store, gate: gate, storeChanges: profileStoreChanges)
         _model = State(initialValue: editor)
         _panel = State(initialValue: PrefsPanelViewModel(
@@ -117,7 +120,18 @@ struct EditorWindow: View {
             .navigationSubtitle(subtitle(for: profile))
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { activate(profile.id) } label: {
+                    Button {
+                        let id = profile.id
+                        Task {
+                            // Activate applies the stored profile: wait for the edits on screen
+                            // to be saved, and refuse when they could not be.
+                            if let reason = await model.readinessToActivate() {
+                                activationBlocked(reason)
+                            } else {
+                                activate(id)
+                            }
+                        }
+                    } label: {
                         Label("Activate", systemImage: "play.fill")
                     }
                     .help("Apply this profile to your Dock")

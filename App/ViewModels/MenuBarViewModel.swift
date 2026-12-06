@@ -103,8 +103,12 @@ final class MenuBarViewModel {
 
     @ObservationIgnored private let activeRecord: any ActiveProfileRecording
     @ObservationIgnored private var lastAppliedID: UUID? {
-        didSet { activeRecord.save(lastAppliedID) }
+        didSet { if !isAdoptingRecord { activeRecord.save(lastAppliedID) } }
     }
+    @ObservationIgnored private var isAdoptingRecord = false
+    /// Called when a refresh finds a different profile list. The app keeps the global hotkeys in
+    /// step with it here, since the popover (which used to do that) may never be opened.
+    @ObservationIgnored var onProfilesChanged: (@MainActor ([Profile]) -> Void)?
     @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private var operation: Task<Void, Never>?
     @ObservationIgnored private var pendingConfirmation: CheckedContinuation<ApplyConfirmResult, Never>?
@@ -166,13 +170,28 @@ final class MenuBarViewModel {
     func refresh() async {
         refreshGeneration += 1
         let generation = refreshGeneration
+        adoptRecordedActiveProfile()
         let loadedProfiles = await library.profiles()
         let target = await undoer.undoTarget()
         let current = try? await dock.read()
         guard generation == refreshGeneration else { return }
+        let profilesChanged = profiles != loadedProfiles
         profiles = loadedProfiles
+        if profilesChanged { onProfilesChanged?(loadedProfiles) }
         undoTarget = target
         activeProfileID = current.flatMap(activeProfile(in:))?.id
+    }
+
+    /// Takes over the active profile another writer recorded. A Shortcut, an `ohmydock://` URL,
+    /// the CLI and a history restore all change which profile was applied last without going
+    /// through this model; the record they write is the truth, the id held here only a copy.
+    /// Nothing is written back.
+    private func adoptRecordedActiveProfile() {
+        let recorded = activeRecord.load()
+        guard recorded != lastAppliedID else { return }
+        isAdoptingRecord = true
+        lastAppliedID = recorded
+        isAdoptingRecord = false
     }
 
     /// The profile the Dock currently shows. Of the profiles that match the Dock, the one applied
@@ -212,6 +231,11 @@ final class MenuBarViewModel {
     /// The editor's Activate button: a user action like the popover click, with prompts floated.
     func applyFromEditor(profileID: UUID) { applyLatest(profileID: profileID, source: .editor) }
 
+    /// Says why the editor's Activate did nothing (its profile is not saved yet).
+    func reportEditorActivationBlocked(_ message: String) {
+        show(.failure, message, from: .editor)
+    }
+
     private func applyLatest(profileID: UUID, source: ApplySource) {
         guard !previewBlocksDockChange(from: source) else { return }
         guard !isBusy else {
@@ -240,7 +264,9 @@ final class MenuBarViewModel {
         defer { activity = nil }
 
         do {
-            // The profile on the Dock now scopes which apps may be quit (the previous profile's).
+            // The profile on the Dock now scopes which apps may be quit (the previous profile's);
+            // it may have been put there by a Shortcut, a URL or the CLI since the last refresh.
+            adoptRecordedActiveProfile()
             let previous = profiles.first { $0.id == (activeProfileID ?? lastAppliedID) && $0.id != profile.id }
             // A hotkey is an automatic source: it quits nothing unless the preview is confirmed.
             let trigger: ApplyTrigger = source == .hotkey ? .automatic : .user
@@ -465,15 +491,17 @@ final class MenuBarViewModel {
     @discardableResult
     func saveCurrentDock(as rawName: String) async -> Bool {
         guard !isBusy else { return false }
+        // Busy before the first suspension: a second Save (Return plus a click) arriving while
+        // the name is being checked must not pass the same check and store the name twice.
+        activity = .saving
+        defer { activity = nil }
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         if let problem = nameProblem(name, existing: await library.profiles()) {
             show(.failure, problem)
             return false
         }
 
-        activity = .saving
         banner = nil
-        defer { activity = nil }
         do {
             let state = try await dock.read()
             let profile = Profile(name: name, apps: state.apps, others: state.others)

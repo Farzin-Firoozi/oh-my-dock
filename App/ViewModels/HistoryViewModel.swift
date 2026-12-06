@@ -36,15 +36,20 @@ final class HistoryViewModel {
     @ObservationIgnored private let history: any SnapshotHistoryManaging
     @ObservationIgnored private let gate: DockOperationGate
     @ObservationIgnored private let changes: DockChangeSignal
+    @ObservationIgnored private let activeRecord: (any ActiveProfileRecording)?
 
+    /// `activeRecord`: cleared after a restore, because the Dock then no longer shows the profile
+    /// that was applied last (the menu bar reads the record on its next refresh).
     init(
         history: any SnapshotHistoryManaging,
         gate: DockOperationGate = DockOperationGate(),
-        changes: DockChangeSignal = DockChangeSignal()
+        changes: DockChangeSignal = DockChangeSignal(),
+        activeRecord: (any ActiveProfileRecording)? = nil
     ) {
         self.history = history
         self.gate = gate
         self.changes = changes
+        self.activeRecord = activeRecord
     }
 
     func load() async {
@@ -111,6 +116,8 @@ final class HistoryViewModel {
                 try gate.requireNoPreview()
                 try await gate.runExclusiveMutation("Restoring a snapshot") {
                     try await history.restore(id: snapshot.id)
+                    // Inside the lock, so it cannot wipe the record of an apply that follows.
+                    activeRecord?.save(nil)
                 }
             case let .delete(snapshot):
                 try gate.requireNoPreview()

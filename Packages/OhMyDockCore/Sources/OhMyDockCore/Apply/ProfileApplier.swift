@@ -581,7 +581,8 @@ public actor ProfileApplier {
                 restarted = true
             }
             if !Task.isCancelled {
-                // The restarted Dock has loaded (and may have rewritten) what was written.
+                // The restarted Dock has loaded (and may have rewritten) what was written: the
+                // live restarter returns only once the new Dock has finished launching.
                 if !plan.isEmpty {
                     let actual = try await backend.read()
                     guard expected.matchesAfterWrite(actual) else {

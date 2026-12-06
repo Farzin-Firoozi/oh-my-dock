@@ -95,6 +95,9 @@ final class EditorViewModel {
     @ObservationIgnored private let store: any EditorProfileStore
     @ObservationIgnored private weak var gate: DockOperationGate?
     @ObservationIgnored private var persistence: Task<Void, Never>?
+    /// Counts writes that failed to reach the store. Two failures can carry the same message, so
+    /// "did a write just fail" compares this, not `error`.
+    @ObservationIgnored private var failedWriteCount = 0
     /// Bumped when a write fails. Writes queued under an older epoch were made against a state
     /// the failure invalidated, so they are dropped instead of replaying stale values.
     @ObservationIgnored private var writeEpoch = 0
@@ -146,17 +149,34 @@ final class EditorViewModel {
         await reloadProfile(id)
     }
 
-    /// Keeps the editor's in-memory tiles and attempts to save them over the newer on-disk file.
+    /// Keeps the editor's in-memory tiles and saves them over the newer on-disk file. The user
+    /// has seen the conflict and chose their version, so this write skips the "changed on disk"
+    /// check that raised it.
     func keepLocalProfileDespiteConflict() async {
         storeConflict = nil
         guard let profile = selectedProfile else { return }
-        persistEdit(of: profile)
+        persistEdit(of: profile, overwritingNewerDiskVersion: true)
         await flush()
     }
 
     /// Resolves once every queued write has reached the store.
     func flush() async {
         await persistence?.value
+    }
+
+    /// Whether the stored profile is the one on screen, after waiting for queued writes; if not,
+    /// why. Activate applies the stored profile, so it must not run on a profile whose edits were
+    /// refused (a conflict the user has not settled) or just failed to save.
+    func readinessToActivate() async -> String? {
+        let failuresBefore = failedWriteCount
+        await flush()
+        if storeConflict != nil {
+            return "This profile changed on disk. Reload it or keep your version, then activate."
+        }
+        if failedWriteCount != failuresBefore {
+            return "The last edit could not be saved, so the profile was not activated."
+        }
+        return nil
     }
 
     // MARK: - Loading
@@ -171,7 +191,13 @@ final class EditorViewModel {
         await refreshDiskState(for: profiles.map(\.id))
     }
 
+    /// The store directory changed. The watcher also fires for the editor's own saves and for
+    /// files that are not profiles (snapshots, the active-profile record), so the open profile
+    /// counts as changed only when its file is newer than the version the editor last read or
+    /// wrote.
     func handleStoreChanged() async {
+        // The editor's own queued writes land first; each one checks the disk version itself.
+        await flush()
         let listed = await store.list()
         skippedProfileCount = listed.failures.count
         let known = Set(profiles.map(\.id))
@@ -185,7 +211,13 @@ final class EditorViewModel {
             await refreshDiskState(for: profiles.map(\.id))
             return
         }
-        guard let id = selectedProfileID else { return }
+        guard let id = selectedProfileID, storeConflict == nil else { return }
+        if let known = diskStamp[id],
+           let onDisk = try? await store.profileFileModificationDate(for: id),
+           onDisk <= known
+        {
+            return
+        }
         if hasLocalEdits(for: id) {
             if let name = profiles.first(where: { $0.id == id })?.name {
                 storeConflict = "“\(name)” changed on disk while you were editing. Reload from disk or keep your version?"
@@ -390,7 +422,25 @@ final class EditorViewModel {
         profile.prefs = prefs
         guard validated(profile) else { return false }
         profiles[index] = profile
-        enqueue { store in try await store.update(id: id) { $0.prefs = prefs } }
+        let gate = gate
+        enqueue { store in
+            let performWrite: @Sendable () async throws -> Void = {
+                // Another writer's change the editor has not looked at yet must stay visible as
+                // "newer than the editor's version": this write merges into it, but stamping the
+                // file as the editor's own would hide the other writer's tiles from the next
+                // store-change check, and the next tile edit would overwrite them.
+                let known = await self.diskStamp(for: id)
+                let before = try await store.profileFileModificationDate(for: id)
+                try await store.update(id: id) { $0.prefs = prefs }
+                if let known, let before, before > known { return }
+                await self.noteDiskStamp(for: id)
+            }
+            if let gate {
+                try await gate.withExclusiveStoreWrite { try await performWrite() }
+            } else {
+                try await performWrite()
+            }
+        }
         return true
     }
 
@@ -443,20 +493,29 @@ final class EditorViewModel {
 
     /// Writes a profile the store has never seen.
     private func persist(_ profile: Profile) {
-        enqueue { store in try await store.save(profile) }
+        let id = profile.id
+        enqueue { store in
+            try await store.save(profile)
+            await self.noteDiskStamp(for: id)
+        }
     }
 
     /// Writes the editor's own fields (name and tiles) into the latest stored profile. Everything
     /// else (hotkey, prefs, switching options) stays as whoever last wrote it left it.
-    private func persistEdit(of profile: Profile) {
+    ///
+    /// Refused with a `storeConflict` when the file is newer than the version the editor last read
+    /// or wrote, unless `overwritingNewerDiskVersion` (the user chose to keep their version).
+    private func persistEdit(of profile: Profile, overwritingNewerDiskVersion: Bool = false) {
         let id = profile.id
         let name = profile.name
         let apps = profile.apps
         let others = profile.others
-        let expectedStamp = diskStamp[id]
         let gate = gate
         enqueue { store in
             let performWrite: @Sendable () async throws -> Void = {
+                // Read when the write runs, not when it was queued: an earlier queued write of
+                // this editor has moved the stamp by then.
+                let expectedStamp = overwritingNewerDiskVersion ? nil : await self.diskStamp(for: id)
                 if let expectedStamp,
                    let diskDate = try await store.profileFileModificationDate(for: id),
                    diskDate > expectedStamp
@@ -498,10 +557,12 @@ final class EditorViewModel {
                     return
                 }
                 self.writeEpoch += 1
+                self.failedWriteCount += 1
                 self.error = conflict
                 await self.load()
             } catch {
                 self.writeEpoch += 1
+                self.failedWriteCount += 1
                 self.error = .persistence((error as? LocalizedError)?.errorDescription ?? String(describing: error))
                 await self.load()
             }
@@ -512,8 +573,9 @@ final class EditorViewModel {
         EditableSnapshot(name: profile.name, apps: profile.apps, others: profile.others)
     }
 
+    /// The open profile's name or tiles differ from what the editor last read from or wrote to
+    /// the store.
     private func hasLocalEdits(for id: UUID) -> Bool {
-        if persistence != nil { return true }
         guard let profile = profiles.first(where: { $0.id == id }),
               let baseline = committed[id]
         else { return false }
@@ -545,6 +607,14 @@ final class EditorViewModel {
 
     private func notePersisted(id: UUID, snapshot: EditableSnapshot) async {
         committed[id] = snapshot
+        await noteDiskStamp(for: id)
+    }
+
+    private func diskStamp(for id: UUID) -> Date? { diskStamp[id] }
+
+    /// Records the file's modification date after one of the editor's own writes, so that write
+    /// is not later mistaken for another writer's.
+    private func noteDiskStamp(for id: UUID) async {
         if let date = try? await store.profileFileModificationDate(for: id) {
             diskStamp[id] = date
         }

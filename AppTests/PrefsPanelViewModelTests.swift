@@ -243,6 +243,50 @@ private struct Rig {
         #expect(rig.gate.isPreviewActive)
     }
 
+    /// "Update Preview" first takes the old preview back. When that fails the old preview is
+    /// still on the Dock, so the cross-process preview lock (what stops the CLI) must stay held.
+    @Test func aFailedPreviewUpdateKeepsThePreviewFileLock() async {
+        let rig = Rig(prefs: .displayDefaults)
+        await rig.panel.preview()
+        #expect(rig.gate.fileLocks.isPreviewHeld())
+        await rig.previewer.configure(failRevert: true)
+
+        await rig.panel.preview()
+
+        #expect(rig.panel.isPreviewing)
+        #expect(rig.gate.isPreviewActive)
+        #expect(rig.gate.fileLocks.isPreviewHeld())
+
+        // Once the revert works again the lock is released as usual.
+        await rig.previewer.configure(failRevert: false)
+        #expect(await rig.panel.revert())
+        #expect(!rig.gate.isPreviewActive)
+        #expect(!rig.gate.fileLocks.isPreviewHeld())
+    }
+
+    /// The preview wrote its values and could not take them back: they are still on the Dock.
+    @Test func aPreviewThatCouldNotBeRolledBackKeepsThePreviewFileLock() async {
+        let rig = Rig(prefs: .displayDefaults)
+        await rig.previewer.configure(failBeginRollback: true)
+
+        await rig.panel.preview()
+
+        #expect(rig.panel.isPreviewing)
+        #expect(rig.gate.isPreviewActive)
+        #expect(rig.gate.fileLocks.isPreviewHeld())
+    }
+
+    @Test func aPreviewThatFailedBeforeWritingReleasesThePreviewFileLock() async {
+        let rig = Rig(prefs: .displayDefaults)
+        await rig.previewer.configure(failBegin: true)
+
+        await rig.panel.preview()
+
+        #expect(!rig.panel.isPreviewing)
+        #expect(!rig.gate.isPreviewActive)
+        #expect(!rig.gate.fileLocks.isPreviewHeld())
+    }
+
     @Test func quitRevertsTheActivePreviewThroughTheGate() async {
         let rig = Rig(prefs: .displayDefaults)
         let coordinator = PreviewQuitCoordinator()
@@ -474,6 +518,7 @@ private struct Rig {
         #expect(rig.panel.previewedProfileName == "Work")
         #expect(rig.panel.prefs == nil)
     }
+
 }
 
 private actor Order {

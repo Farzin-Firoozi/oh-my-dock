@@ -78,6 +78,19 @@ private actor StaticLibrary: ProfileLibrary {
     }
 }
 
+private actor OneProfileLibrary: ProfileLibrary {
+    let profile: Profile
+    init(profile: Profile) { self.profile = profile }
+    func profiles() -> [Profile] { [profile] }
+    func save(_ profile: Profile) throws {}
+    func update(id: UUID, _ transform: @Sendable (inout Profile) throws -> Void) throws -> Profile {
+        throw ProfileStoreError.profileNotFound(id)
+    }
+    func setHotkey(id: UUID, to hotkey: Hotkey?) throws -> Profile {
+        throw ProfileStoreError.profileNotFound(id)
+    }
+}
+
 private func snapshot() -> Snapshot {
     Snapshot(id: UUID(), createdAt: Date(), reason: "r", byteSize: 1, sha256: "x", pinned: false)
 }
@@ -304,5 +317,133 @@ private actor AsyncGate {
         gate.isPreviewActive = true
         #expect(throws: DockOperationGate.PreviewActiveError()) { try gate.requireNoPreview() }
         #expect(DockOperationGate.PreviewActiveError().errorDescription == "Revert or keep the Dock preferences preview first.")
+    }
+
+
+    @Test func waitUntilIdleReturnsAtOnceWhenNothingRuns() async {
+        let gate = DockOperationGate()
+        await gate.waitUntilIdle()
+        #expect(!gate.isBusy)
+    }
+
+    @Test func waitUntilIdleWaitsForTheRunningOperation() async {
+        let gate = DockOperationGate()
+        let latch = AsyncGate()
+        var finished = false
+        let running = Task { @MainActor in
+            await gate.run("Working") {
+                await latch.wait()
+                finished = true
+            }
+        }
+        #expect(await eventually { gate.isBusy })
+
+        let waiter = Task { @MainActor in
+            await gate.waitUntilIdle()
+            return finished
+        }
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(!finished)
+        await latch.open()
+
+        #expect(await waiter.value)
+        await running.value
+        #expect(await eventually { !gate.isBusy })
+    }
+
+    @Test func terminationGuardLetsAnIdleAppQuitAtOnce() async {
+        let gate = DockOperationGate()
+        var cancels = 0
+        let guardian = TerminationGuard(gate: gate, cancelRunningOperation: { cancels += 1 })
+
+        #expect(!guardian.mustWait)
+        await guardian.settle()
+        #expect(cancels == 0)
+    }
+
+    /// Quitting mid-apply must not end the process between the writes and the rollback.
+    @Test func terminationGuardCancelsAndWaitsForARunningDockChange() async {
+        let gate = DockOperationGate()
+        let latch = AsyncGate()
+        var settledDock = false
+        let running = Task { @MainActor in
+            await gate.run("Applying") {
+                await latch.wait()
+                // Stands for the applier finishing or rolling back after the cancel.
+                settledDock = true
+            }
+        }
+        #expect(await eventually { gate.isBusy })
+        let guardian = TerminationGuard(gate: gate, cancelRunningOperation: {
+            Task { await latch.open() }
+        })
+        #expect(guardian.mustWait)
+
+        await guardian.settle()
+
+        #expect(settledDock)
+        await running.value
+    }
+
+    /// A Shortcut or URL apply waiting for an answer cannot be cancelled from the quit; the quit
+    /// must not hang on it.
+    @Test func terminationGuardStopsWaitingForAnOperationItCannotCancel() async {
+        let gate = DockOperationGate()
+        let latch = AsyncGate()
+        let running = Task { @MainActor in
+            await gate.run("Waiting for an answer") { await latch.wait() }
+        }
+        #expect(await eventually { gate.isBusy })
+        var guardian = TerminationGuard(gate: gate, cancelRunningOperation: {})
+        guardian.patience = .milliseconds(100)
+        guardian.pollInterval = .milliseconds(5)
+
+        await guardian.settle()
+
+        #expect(gate.isBusy)
+        await latch.open()
+        await running.value
+    }
+
+    @Test func startupSequenceRunsItsStepsInOrderAndOnlyOnce() async {
+        let startup = StartupSequence()
+        var log: [String] = []
+        func begin() -> Task<Void, Never> {
+            startup.begin(
+                start: { log.append("start") },
+                didStart: { log.append("didStart complete=\(startup.isComplete)") },
+                then: { log.append("then") }
+            )
+        }
+
+        #expect(!startup.isComplete)
+        let first = begin()
+        let second = begin()
+        await first.value
+        await second.value
+
+        #expect(log == ["start", "didStart complete=true", "then"])
+        #expect(startup.isComplete)
+    }
+
+    /// The regression: nothing may depend on the popover being opened. Hotkeys are registered
+    /// from the profile list the launch work loads.
+    @Test func startupLoadsProfilesAndReportsThemWithoutThePopover() async {
+        let stored = Profile(name: "Work")
+        let menuBar = MenuBarViewModel(
+            library: OneProfileLibrary(profile: stored), dock: FakeDockBackend(),
+            applier: SlowApplier(probe: Probe()), undoer: SlowUndoer(probe: Probe())
+        )
+        var reported: [[Profile]] = []
+        menuBar.onProfilesChanged = { reported.append($0) }
+
+        let startup = StartupSequence()
+        await startup.begin(start: { await menuBar.start() }).value
+
+        #expect(menuBar.profiles == [stored])
+        #expect(reported == [[stored]])
+        // An unchanged list is not reported again.
+        await menuBar.refresh()
+        #expect(reported.count == 1)
     }
 }

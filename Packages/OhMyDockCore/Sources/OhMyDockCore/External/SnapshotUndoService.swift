@@ -54,7 +54,14 @@ public actor SnapshotUndoService {
         spent = record.load()
     }
 
+    /// Another process (the CLI, or the app when this is the CLI) may have undone since this
+    /// service last looked: the record on disk is the truth, the set in memory only a copy.
+    private func reloadSpent() {
+        spent.formUnion(record.load())
+    }
+
     public func undoTarget() async -> UndoTarget? {
+        reloadSpent()
         guard let newest = await mutationSnapshots().first(where: { !spent.contains($0.id) }) else { return nil }
         return UndoTarget(id: newest.id, createdAt: newest.createdAt, summary: newest.reason)
     }

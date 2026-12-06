@@ -212,4 +212,31 @@ private final class TickingClock: @unchecked Sendable {
         try Data(#"{"spent": ["nope"]}"#.utf8).write(to: url)
         #expect(record.load().isEmpty) // wrong shape
     }
+
+
+    /// The app and the CLI each have their own service over the same record file. An undo in one
+    /// must not leave the other offering to undo that undo.
+    @Test func anUndoInAnotherProcessIsSeenWithoutARelaunch() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = FileSpentUndoRecord(url: root.appendingPathComponent("undo-spent.json"))
+        let snapshots = SnapshotStore(
+            rootDirectory: root.appendingPathComponent("snapshots"), domainIO: try FakeDomainIO(), now: TickingClock().now
+        )
+        let app = SnapshotUndoService(snapshots: snapshots, restarter: CountingRestarter(), record: file)
+        let cli = SnapshotUndoService(snapshots: snapshots, restarter: CountingRestarter(), record: file)
+
+        let applied = try await snapshots.save(reason: "Before applying profile Work", profileName: "Work")
+        #expect(await app.undoTarget()?.id == applied.id)
+
+        try await cli.undo(expecting: nil)
+
+        // The app's service was created before the CLI's undo and is still running.
+        #expect(await app.undoTarget() == nil)
+        await #expect(throws: UndoError.self) { try await app.undo(expecting: nil) }
+
+        let next = try await snapshots.save(reason: "Before applying profile Home", profileName: "Home")
+        #expect(await app.undoTarget()?.id == next.id)
+        #expect(await cli.undoTarget()?.id == next.id)
+    }
 }

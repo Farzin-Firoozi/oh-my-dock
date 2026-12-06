@@ -32,7 +32,7 @@ enum AppEnvironment {
         let profileStoreChanges = DockChangeSignal()
         let profiles = ProfileStore(rootDirectory: ProfileStore.defaultDirectory())
         let snapshots = SnapshotStore()
-        let restarter = LiveDockRestarter()
+        let restarter = LiveDockRestarter(dockProcess: LiveDockProcessProbe())
         let backend = makeLiveBackend()
         let prefsWriter = DockPrefsWriter()
         // Apps are quit and launched only through this switcher, after the Dock change is verified.
@@ -126,7 +126,8 @@ enum AppEnvironment {
         let history = HistoryViewModel(
             history: SnapshotHistoryService(snapshots: snapshots, restarter: restarter, prefsWriter: prefsWriter),
             gate: gate,
-            changes: changes
+            changes: changes,
+            activeRecord: activeRecord
         )
         let updates = UpdateViewModel(
             checker: UpdateChecker(fetcher: URLSessionFetcher()),

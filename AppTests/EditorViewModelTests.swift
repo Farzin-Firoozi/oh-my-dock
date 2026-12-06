@@ -9,8 +9,18 @@ actor FakeStore: EditorProfileStore {
     var failNextSave = false
     private var modificationDates: [UUID: Date] = [:]
 
+    /// Counts up, so every write is strictly newer than the one before, like a file's date.
+    private var clock = Date(timeIntervalSinceReferenceDate: 1_000)
+
     init(_ profiles: [Profile] = []) {
         saved = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+        // Like files on disk, stored profiles have a modification date from the start.
+        for profile in profiles { modificationDates[profile.id] = clock }
+    }
+
+    private func tick() -> Date {
+        clock.addTimeInterval(1)
+        return clock
     }
 
     struct Boom: Error {}
@@ -26,7 +36,7 @@ actor FakeStore: EditorProfileStore {
         }
         saveCount += 1
         saved[profile.id] = profile
-        modificationDates[profile.id] = Date()
+        modificationDates[profile.id] = tick()
     }
 
     func profileFileModificationDate(for id: UUID) async throws -> Date? {
@@ -42,7 +52,7 @@ actor FakeStore: EditorProfileStore {
         try transform(&profile)
         saveCount += 1
         saved[id] = profile
-        modificationDates[id] = Date()
+        modificationDates[id] = tick()
         return profile
     }
 
@@ -54,7 +64,7 @@ actor FakeStore: EditorProfileStore {
     func overwriteTiles(id: UUID, apps: [DockItem], others: [DockItem]) {
         saved[id]?.apps = apps
         saved[id]?.others = others
-        modificationDates[id] = Date().addingTimeInterval(10)
+        modificationDates[id] = tick()
     }
 
     func delete(id: UUID) throws {
@@ -420,12 +430,16 @@ private func makeModel(_ profiles: [Profile] = []) async -> (EditorViewModel, Fa
         let changes = DockChangeSignal()
         let model = EditorViewModel(store: store, storeChanges: changes)
         await model.load()
-        model.addSpacer(in: .apps)
+        // Another writer gets there first; the editor's edit is made against the older version.
         await store.overwriteTiles(id: profile.id, apps: [app("Notes")], others: [])
+        model.addSpacer(in: .apps)
         changes.notify()
         try? await Task.sleep(for: .milliseconds(10))
+        await model.flush()
         #expect(model.storeConflict != nil)
         #expect(model.selectedProfile?.apps.count == 2)
+        // The other writer's version is still what is stored.
+        #expect(await store.saved[profile.id]?.apps == [app("Notes")])
     }
 
     @Test func externalOverwriteReloadsWhenEditorIsClean() async {
@@ -452,5 +466,231 @@ private func makeModel(_ profiles: [Profile] = []) async -> (EditorViewModel, Fa
         #expect(model.selectedProfile?.prefs == nil)
         #expect(await store.saved[id]?.prefs == nil)
         #expect(model.error != nil)
+    }
+
+
+    // MARK: Store-change echoes and conflicts
+
+    /// The watcher fires for the editor's own save (and for snapshots, the active-profile record…).
+    @Test func theEditorsOwnSaveIsNotAConflict() async {
+        let profile = Profile(name: "Work", apps: [app("Safari")])
+        let store = FakeStore([profile])
+        let changes = DockChangeSignal()
+        let model = EditorViewModel(store: store, storeChanges: changes)
+        await model.load()
+
+        model.addSpacer(in: .apps)
+        await model.flush()
+        await model.handleStoreChanged()
+
+        #expect(model.storeConflict == nil)
+        #expect(model.error == nil)
+        #expect(model.selectedProfile?.apps.count == 2)
+    }
+
+    @Test func aStoreChangeWhileAnEditIsStillBeingWrittenIsNotAConflict() async {
+        let profile = Profile(name: "Work", apps: [app("Safari")])
+        let store = FakeStore([profile])
+        let changes = DockChangeSignal()
+        let model = EditorViewModel(store: store, storeChanges: changes)
+        await model.load()
+
+        model.addSpacer(in: .apps)
+        let first = Task { await model.handleStoreChanged() }
+        model.addSpacer(.small, in: .apps)
+        await model.handleStoreChanged()
+        await first.value
+
+        #expect(model.storeConflict == nil)
+        #expect(model.selectedProfile?.apps.count == 3)
+        #expect(await store.saved[profile.id]?.apps.count == 3)
+    }
+
+    /// Each queued write compares against the stamp the write before it left, not the one from
+    /// when it was queued.
+    @Test func editsQueuedBackToBackDoNotConflictWithEachOther() async {
+        let (model, store) = await makeModel([Profile(name: "Work", apps: [app("Safari")])])
+        let id = model.selectedProfileID!
+
+        model.addSpacer(in: .apps)
+        model.addSpacer(.small, in: .apps)
+        #expect(model.renameProfile(id: id, to: "Office"))
+        await model.flush()
+
+        #expect(model.storeConflict == nil)
+        #expect(model.error == nil)
+        #expect(await store.saved[id]?.apps.count == 3)
+        #expect(await store.saved[id]?.name == "Office")
+    }
+
+    @Test func aTileEditRightAfterAPrefsEditIsNotAConflict() async {
+        let (model, store) = await makeModel([Profile(name: "Work", apps: [app("Safari")])])
+        let id = model.selectedProfileID!
+
+        #expect(model.setPrefs(DockPrefs(tileSize: 64), for: id))
+        model.addSpacer(in: .apps)
+        await model.flush()
+
+        #expect(model.storeConflict == nil)
+        #expect(await store.saved[id]?.apps.count == 2)
+        #expect(await store.saved[id]?.prefs?.tileSize == 64)
+    }
+
+    @Test func keepingTheLocalVersionOverwritesTheNewerFile() async {
+        let profile = Profile(name: "Work", apps: [app("Safari")])
+        let store = FakeStore([profile])
+        let model = EditorViewModel(store: store)
+        await model.load()
+        await store.overwriteTiles(id: profile.id, apps: [app("Notes")], others: [])
+        model.addSpacer(in: .apps)
+        await model.flush()
+        #expect(model.storeConflict != nil)
+
+        await model.keepLocalProfileDespiteConflict()
+
+        #expect(model.storeConflict == nil)
+        #expect(model.error == nil)
+        #expect(await store.saved[profile.id]?.apps == [app("Safari"), .spacer(.normal)])
+        // The conflict is settled: the next edit saves normally.
+        model.addSpacer(.small, in: .apps)
+        await model.flush()
+        #expect(model.storeConflict == nil)
+        #expect(await store.saved[profile.id]?.apps.count == 3)
+    }
+
+    @Test func reloadingAfterAConflictTakesTheFileAndSettlesIt() async {
+        let profile = Profile(name: "Work", apps: [app("Safari")])
+        let store = FakeStore([profile])
+        let model = EditorViewModel(store: store)
+        await model.load()
+        await store.overwriteTiles(id: profile.id, apps: [app("Notes")], others: [])
+        model.addSpacer(in: .apps)
+        await model.flush()
+        #expect(model.storeConflict != nil)
+
+        await model.reloadOpenProfileFromDisk()
+
+        #expect(model.storeConflict == nil)
+        #expect(model.selectedProfile?.apps == [app("Notes")])
+        model.addSpacer(in: .apps)
+        await model.flush()
+        #expect(model.storeConflict == nil)
+        #expect(await store.saved[profile.id]?.apps.count == 2)
+    }
+
+    // MARK: Activate applies what is on screen
+
+    @Test func activationWaitsForQueuedEditsToBeSaved() async {
+        let (model, store) = await makeModel([Profile(name: "Work", apps: [app("Safari")])])
+        let id = model.selectedProfileID!
+
+        model.addSpacer(in: .apps)
+        let blocked = await model.readinessToActivate()
+
+        #expect(blocked == nil)
+        // The stored profile, which Activate applies, already has the edit.
+        #expect(await store.saved[id]?.apps.count == 2)
+    }
+
+    @Test func activationIsRefusedWhileAConflictIsUnsettled() async {
+        let profile = Profile(name: "Work", apps: [app("Safari")])
+        let store = FakeStore([profile])
+        let model = EditorViewModel(store: store)
+        await model.load()
+        await store.overwriteTiles(id: profile.id, apps: [app("Notes")], others: [])
+        model.addSpacer(in: .apps)
+
+        #expect(await model.readinessToActivate() != nil)
+
+        await model.keepLocalProfileDespiteConflict()
+        #expect(await model.readinessToActivate() == nil)
+    }
+
+    /// Two failures in a row carry the same message; the second is still a failure.
+    @Test func activationIsRefusedWhenAnEditFailsTheSameWayTwice() async {
+        let (model, store) = await makeModel([Profile(name: "Work", apps: [app("Safari")])])
+
+        await store.failOnNextSave()
+        model.addSpacer(in: .apps)
+        #expect(await model.readinessToActivate() != nil)
+        let firstError = model.error
+
+        await store.failOnNextSave()
+        model.addSpacer(in: .apps)
+        #expect(await model.readinessToActivate() != nil)
+        #expect(model.error == firstError)
+    }
+
+    /// A preference change is the editor's own write, but it must not make another writer's
+    /// pending tile change look like the editor's own too.
+    @Test func aPrefsChangeDoesNotHideAnotherWritersTileChange() async {
+        let profile = Profile(name: "Work", apps: [app("Safari")])
+        let store = FakeStore([profile])
+        let model = EditorViewModel(store: store)
+        await model.load()
+
+        await store.overwriteTiles(id: profile.id, apps: [app("Notes")], others: [])
+        #expect(model.setPrefs(DockPrefs(tileSize: 48), for: profile.id))
+        await model.handleStoreChanged()
+
+        // The editor had no tile edits of its own, so it takes the other writer's tiles.
+        #expect(model.storeConflict == nil)
+        #expect(model.selectedProfile?.apps == [app("Notes")])
+        model.addSpacer(in: .apps)
+        await model.flush()
+        #expect(model.storeConflict == nil)
+        #expect(await store.saved[profile.id]?.apps.first == app("Notes"))
+        #expect(await store.saved[profile.id]?.prefs?.tileSize == 48)
+    }
+
+    @Test func activationIsRefusedWhenTheLastEditCouldNotBeSaved() async {
+        let (model, store) = await makeModel([Profile(name: "Work", apps: [app("Safari")])])
+        await store.failOnNextSave()
+
+        model.addSpacer(in: .apps)
+
+        #expect(await model.readinessToActivate() != nil)
+        // The failure was reported once; the reloaded profile can be activated.
+        #expect(await model.readinessToActivate() == nil)
+    }
+
+    // MARK: Saving while the Dock is busy
+
+    @Test func tileEditsSaveWhileADockPreferencesPreviewIsUp() async throws {
+        let gate = DockOperationGate()
+        let store = FakeStore([Profile(name: "Work", apps: [app("Safari")])])
+        let model = EditorViewModel(store: store, gate: gate)
+        await model.load()
+        let id = model.selectedProfileID!
+
+        try await gate.acquirePreviewFileLock()
+        defer { gate.releasePreviewFileLock() }
+        model.addSpacer(in: .apps)
+        await model.flush()
+
+        #expect(model.error == nil)
+        #expect(model.selectedProfile?.apps.count == 2)
+        #expect(await store.saved[id]?.apps.count == 2)
+    }
+
+    @Test func tileEditsMadeDuringADockChangeAreSavedOnceItFinishes() async throws {
+        let gate = DockOperationGate()
+        let store = FakeStore([Profile(name: "Work", apps: [app("Safari")])])
+        let model = EditorViewModel(store: store, gate: gate)
+        await model.load()
+        let id = model.selectedProfileID!
+
+        try await gate.runExclusiveMutation("Applying") {
+            model.addSpacer(in: .apps)
+            try? await Task.sleep(for: .milliseconds(150))
+            // The Dock change still holds the lock: the edit waits, it is neither refused nor lost.
+            #expect(await store.saved[id]?.apps.count == 1)
+            #expect(model.error == nil)
+        }
+        await model.flush()
+
+        #expect(model.error == nil)
+        #expect(model.selectedProfile?.apps.count == 2)
+        #expect(await store.saved[id]?.apps.count == 2)
     }
 }

@@ -11,23 +11,27 @@ struct OhMyDockApp: App {
         _shell = State(initialValue: shell)
         AppDelegate.quitCoordinator = shell.previewQuit
         AppDelegate.urlRouter = shell.urlRouter
-        // The popover's content is not built until it is first opened; capture the first-launch
-        // profile and load the profile list now.
+        AppDelegate.terminationGuard = TerminationGuard(
+            gate: shell.gate,
+            cancelRunningOperation: { shell.menuBar.cancelOperation() }
+        )
+        // The popover's content is not built until it is first opened, so the launch work
+        // (first-launch capture, profile list, hotkeys, queued URLs) cannot live in its `.task`:
+        // the app delegate runs it when the app has finished launching.
+        AppDelegate.startup = { await shell.menuBar.start() }
+        AppDelegate.afterStartup = {
+            await shell.settings.load()
+            await shell.updates.checkIfDue()
+        }
+        // Hotkeys follow the profile list whether or not the popover was ever opened.
+        let hotkeys = shell.hotkeys
+        shell.menuBar.onProfilesChanged = { hotkeys.sync(profiles: $0) }
     }
 
     var body: some Scene {
         MenuBarExtra {
             MenuBarContentView(model: shell.menuBar, updates: shell.updates)
                 .background { URLWindowObserver() }
-                .task {
-                    await shell.menuBar.start()
-                    appDelegate.markStartupComplete()
-                    await shell.settings.load()
-                    await shell.updates.checkIfDue()
-                }
-                .onChange(of: shell.menuBar.profiles) { _, profiles in
-                    shell.hotkeys.sync(profiles: profiles)
-                }
         } label: {
             Image("MenuBarIcon")
                 .accessibilityLabel("Oh My Dock")
@@ -45,7 +49,8 @@ struct OhMyDockApp: App {
                 gate: shell.gate,
                 profileStoreChanges: shell.profileStoreChanges,
                 quit: shell.previewQuit,
-                activate: { shell.menuBar.applyFromEditor(profileID: $0) }
+                activate: { shell.menuBar.applyFromEditor(profileID: $0) },
+                activationBlocked: { shell.menuBar.reportEditorActivationBlocked($0) }
             )
         }
         .defaultSize(width: 900, height: 600)
