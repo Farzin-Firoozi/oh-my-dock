@@ -9,3 +9,7 @@ xcuserdata/
 App/Resources/Helpers/dockutil
 App/Resources/Helpers/dockutil.version
 dist/
+
+# Local video/promo output (not part of the app)
+promo-output/
+brag-output/
