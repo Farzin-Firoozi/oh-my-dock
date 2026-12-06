@@ -20,8 +20,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var pendingURLs: [URL] = []
     private let startupSequence = StartupSequence()
+    private let dockIcon = DockIconPolicy()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        dockIcon.start()
         startupSequence.begin(
             start: { await Self.startup?() },
             didStart: { [weak self] in
