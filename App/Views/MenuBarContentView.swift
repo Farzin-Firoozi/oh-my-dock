@@ -390,9 +390,10 @@ private struct ProfileCard: View {
             Spacer(minLength: 8)
             Button("Cancel", action: onCancelApply)
                 .keyboardShortcut(.cancelAction)
-            Button("Apply", action: onConfirmApply)
+            Button("Confirm", action: onConfirmApply)
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
+                .help("Switch the Dock to “\(profile.name)”")
                 .disabled(isDisabled)
         }
         .controlSize(.small)
