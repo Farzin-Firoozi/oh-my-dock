@@ -122,7 +122,8 @@ struct InsertionBar: View {
     }
 }
 
-private struct TileIcon: View {
+/// The icon of one tile. Also drawn, small, in the menu bar popover's profile previews.
+struct TileIcon: View {
     let item: DockItem
 
     var body: some View {

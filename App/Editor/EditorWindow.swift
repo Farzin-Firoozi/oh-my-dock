@@ -2,8 +2,9 @@ import AppKit
 import OhMyDockCore
 import SwiftUI
 
-/// The profile editor: profile sidebar, Dock strip canvas and a tile inspector.
-/// Host it in a `Window("Editor", id: "editor")` scene.
+/// The app's one window: the profile editor (profile sidebar, Dock strip canvas, tile inspector)
+/// and, from the sidebar's Settings button, the app settings in place of a profile.
+/// Host it in a `Window(…, id: "editor")` scene.
 struct EditorWindow: View {
     private enum Pane: Hashable { case tile, dock }
 
@@ -28,6 +29,8 @@ struct EditorWindow: View {
     private let quit: PreviewQuitCoordinator
     private let activate: (UUID) -> Void
     private let activationBlocked: (String) -> Void
+    private let navigation: EditorNavigation
+    private let settingsPane: () -> AnyView
     @AppStorage(MockupSettingsStore.plainStripKey) private var plainStrip = false
 
     /// The store is the app-wide `ProfileStore`, so editor edits and other writers see the same files.
@@ -38,9 +41,13 @@ struct EditorWindow: View {
         gate: DockOperationGate,
         profileStoreChanges: DockChangeSignal,
         quit: PreviewQuitCoordinator,
+        navigation: EditorNavigation? = nil,
+        settingsPane: @escaping () -> AnyView = { AnyView(EmptyView()) },
         activate: @escaping (UUID) -> Void,
         activationBlocked: @escaping (String) -> Void = { _ in }
     ) {
+        self.navigation = navigation ?? EditorNavigation()
+        self.settingsPane = settingsPane
         self.quit = quit
         self.activate = activate
         self.activationBlocked = activationBlocked
@@ -55,7 +62,7 @@ struct EditorWindow: View {
 
     var body: some View {
         NavigationSplitView {
-            ProfileSidebar(model: model)
+            ProfileSidebar(model: model, navigation: navigation)
                 .navigationSplitViewColumnWidth(min: 190, ideal: 230, max: 320)
         } detail: {
             detail
@@ -71,6 +78,7 @@ struct EditorWindow: View {
             syncPanel()
             if panel.isPreviewing { departure = .profile }
         }
+        .onChange(of: navigation.requestedProfileID) { selectRequestedProfile() }
         .confirmationDialog(
             "Dock preview is active",
             isPresented: Binding(get: { departure != nil }, set: { if !$0 { departure = nil } }),
@@ -85,6 +93,7 @@ struct EditorWindow: View {
         .task {
             quit.register(panel)
             await model.load()
+            selectRequestedProfile()
             NSApp.activate()
         }
         .alert("Can’t Make That Change", isPresented: errorBinding) {
@@ -109,7 +118,12 @@ struct EditorWindow: View {
 
     @ViewBuilder
     private var detail: some View {
-        if let profile = model.selectedProfile {
+        if navigation.showsSettings {
+            settingsPane()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .navigationTitle("Settings")
+                .navigationSubtitle("")
+        } else if let profile = model.selectedProfile {
             DockCanvas(model: model, profile: profile)
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                 .inspector(isPresented: $showsInspector) {
@@ -194,6 +208,12 @@ struct EditorWindow: View {
                 }
             }
         )
+    }
+
+    /// The popover's Edit button asked for a profile: select it once the list has it.
+    private func selectRequestedProfile() {
+        guard model.isLoaded, let id = navigation.takeRequestedProfile() else { return }
+        if model.profiles.contains(where: { $0.id == id }) { model.selectedProfileID = id }
     }
 
     private func syncPanel() {

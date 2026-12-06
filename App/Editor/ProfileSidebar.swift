@@ -3,13 +3,14 @@ import SwiftUI
 
 struct ProfileSidebar: View {
     @Bindable var model: EditorViewModel
+    var navigation: EditorNavigation
     @State private var renamingID: UUID?
     @State private var draftName = ""
     @State private var pendingDeletion: Profile?
     @FocusState private var renameFocused: Bool
 
     var body: some View {
-        List(selection: $model.selectedProfileID) {
+        List(selection: selection) {
             Section("Profiles") {
                 ForEach(model.profiles) { profile in
                     row(for: profile)
@@ -36,6 +37,19 @@ struct ProfileSidebar: View {
         } message: { _ in
             Text("This removes the saved profile. Your Dock isn’t changed.")
         }
+    }
+
+    /// No profile is highlighted while the settings are up, and picking one (the one selected
+    /// before included) leaves them.
+    private var selection: Binding<UUID?> {
+        Binding(
+            get: { navigation.showsSettings ? nil : model.selectedProfileID },
+            set: { id in
+                guard let id else { return }
+                model.selectedProfileID = id
+                navigation.showProfiles()
+            }
+        )
     }
 
     @ViewBuilder
@@ -77,7 +91,7 @@ struct ProfileSidebar: View {
                 } label: {
                     Image(systemName: "minus").frame(width: 24, height: 22)
                 }
-                .disabled(model.selectedProfile == nil)
+                .disabled(model.selectedProfile == nil || navigation.showsSettings)
                 .help("Delete selected profile")
                 Spacer()
                 if model.skippedProfileCount > 0 {
@@ -90,6 +104,25 @@ struct ProfileSidebar: View {
             .buttonStyle(.borderless)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
+            Divider()
+            Button {
+                if navigation.showsSettings { navigation.showProfiles() } else { navigation.showSettings() }
+            } label: {
+                Label("Settings", systemImage: "gearshape")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(navigation.showsSettings ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+            .background(
+                navigation.showsSettings ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear),
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
+            .padding(6)
+            .keyboardShortcut(",")
+            .help("Hotkeys, launch at login, updates and URL control")
         }
         .background(.bar)
     }

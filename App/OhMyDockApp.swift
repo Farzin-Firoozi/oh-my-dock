@@ -5,6 +5,8 @@ import SwiftUI
 struct OhMyDockApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var shell: AppEnvironment.Shell
+    /// What the one window shows: a profile or the settings.
+    @State private var navigation = EditorNavigation()
 
     init() {
         let shell = AppEnvironment.makeShell()
@@ -30,25 +32,24 @@ struct OhMyDockApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuBarContentView(model: shell.menuBar, updates: shell.updates)
-                .background { URLWindowObserver() }
+            MenuBarContentView(model: shell.menuBar, updates: shell.updates, navigation: navigation)
+                .background { URLWindowObserver(navigation: navigation) }
         } label: {
             Image("MenuBarIcon")
                 .accessibilityLabel("Oh My Dock")
         }
         .menuBarExtraStyle(.window)
 
-        Settings {
-            SettingsView(model: shell.settings, updates: shell.updates)
-        }
-
-        Window("Editor", id: "editor") {
+        // Profiles and settings share this window; there is no separate Settings scene.
+        Window("Oh My Dock", id: "editor") {
             EditorWindow(
                 store: shell.profiles,
                 previewer: shell.prefsPreviewer,
                 gate: shell.gate,
                 profileStoreChanges: shell.profileStoreChanges,
                 quit: shell.previewQuit,
+                navigation: navigation,
+                settingsPane: { AnyView(SettingsView(model: shell.settings, updates: shell.updates)) },
                 activate: { shell.menuBar.applyFromEditor(profileID: $0) },
                 activationBlocked: { shell.menuBar.reportEditorActivationBlocked($0) }
             )

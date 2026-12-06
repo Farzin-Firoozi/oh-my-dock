@@ -3,7 +3,7 @@ import SwiftUI
 /// Bridges URL `open` commands into SwiftUI window actions.
 struct URLWindowObserver: View {
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
+    let navigation: EditorNavigation
 
     var body: some View {
         Color.clear
@@ -13,11 +13,14 @@ struct URLWindowObserver: View {
                 guard let window = notification.object as? OhMyDockURLParser.OpenWindow else { return }
                 switch window {
                 case .editor:
+                    navigation.showProfiles()
                     openWindow(id: "editor")
                 case .history:
                     openWindow(id: "history")
                 case .settings:
-                    openSettings()
+                    // Settings live in the editor window.
+                    navigation.showSettings()
+                    openWindow(id: "editor")
                 }
             }
     }
