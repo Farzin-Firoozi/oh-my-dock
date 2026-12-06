@@ -31,13 +31,29 @@ struct DockTileView: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 1.5)
             }
+            .overlay(alignment: .topTrailing) {
+                if case .app(let ref) = item, ref.launchOnSwitch {
+                    // Opens when the profile is applied.
+                    Image(systemName: "play.circle.fill")
+                        .font(.system(size: 13))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, Color.accentColor)
+                        .padding(2)
+                        .accessibilityHidden(true)
+                }
+            }
             .overlay(alignment: axis == .horizontal ? .leading : .top) {
                 if showsInsertionBar { InsertionBar(axis: axis).offset(x: axis == .horizontal ? -4 : 0, y: axis == .vertical ? -4 : 0) }
             }
             .contentShape(Rectangle())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibilityTitle)
+            .accessibilityValue(launchesOnApply ? "Opens when the profile is applied" : "")
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private var launchesOnApply: Bool {
+        if case .app(let ref) = item { ref.launchOnSwitch } else { false }
     }
 
     static func width(for item: DockItem) -> CGFloat {

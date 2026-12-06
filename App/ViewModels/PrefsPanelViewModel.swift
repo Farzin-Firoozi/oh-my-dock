@@ -30,6 +30,33 @@ extension DockPrefs {
         return copy
     }
 
+    /// Whether applying these preferences changes `key`: to a value, or back to the system default.
+    func sets(_ key: Key) -> Bool {
+        values[key] != nil || resetKeys.contains(key)
+    }
+
+    /// Copies `key` (its value, or its reset) from `source`; a key `source` leaves alone is left
+    /// alone here too.
+    mutating func take(_ key: Key, from source: DockPrefs) {
+        switch key {
+        case .tileSize: tileSize = source.tileSize
+        case .magnification: magnification = source.magnification
+        case .largeSize: largeSize = source.largeSize
+        case .orientation: orientation = source.orientation
+        case .autohide: autohide = source.autohide
+        case .autohideDelay: autohideDelay = source.autohideDelay
+        case .autohideTimeModifier: autohideTimeModifier = source.autohideTimeModifier
+        case .showRecents: showRecents = source.showRecents
+        case .staticOnly: staticOnly = source.staticOnly
+        case .minimizeEffect: minimizeEffect = source.minimizeEffect
+        case .minimizeToApplication: minimizeToApplication = source.minimizeToApplication
+        case .showProcessIndicators: showProcessIndicators = source.showProcessIndicators
+        case .launchAnimation: launchAnimation = source.launchAnimation
+        case .scrollToOpen: scrollToOpen = source.scrollToOpen
+        }
+        if source.resetKeys.contains(key) { resetKeys.insert(key) } else { resetKeys.remove(key) }
+    }
+
     /// Drops a key from `resetKeys` once it has a value again.
     func normalizingResets() -> DockPrefs {
         var copy = self
@@ -65,8 +92,11 @@ final class PrefsPanelViewModel: PreviewReverting {
         var text: String
     }
 
-    /// The selected profile's preferences; nil means the profile leaves the Dock's untouched.
+    /// The selected profile's preferences; nil means the profile changes only the Dock's icons.
+    /// Within them, each key the profile does not set is left as it is on the Dock.
     private(set) var prefs: DockPrefs?
+    /// What the Dock uses now, for the settings the profile leaves alone. Nil when unreadable.
+    private(set) var currentDock: DockPrefs?
     private(set) var profileID: UUID?
     private(set) var session: PrefsPreviewSession?
     /// Name of the profile whose values are on the Dock now, for the banner.
@@ -85,6 +115,9 @@ final class PrefsPanelViewModel: PreviewReverting {
     @ObservationIgnored private var profileName: String?
     @ObservationIgnored private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var previewFileLockHeld = false
+    /// The settings a profile had before "Icons only" was picked, so picking "Icons + Dock look"
+    /// again in the same session brings them back.
+    @ObservationIgnored private var setAside: [UUID: DockPrefs] = [:]
 
     /// `persist` writes the profile's preferences through the editor and returns false if it refused.
     init(
@@ -97,7 +130,6 @@ final class PrefsPanelViewModel: PreviewReverting {
         self.persist = persist
     }
 
-    var isManaged: Bool { prefs != nil }
     /// A preview is on the Dock, or is being written to it right now (or its write could not be undone).
     var isPreviewing: Bool { session != nil || mayHavePreviewedValues }
     var canEdit: Bool { profileID != nil }
@@ -114,26 +146,62 @@ final class PrefsPanelViewModel: PreviewReverting {
         self.prefs = prefs
     }
 
+    /// Reads the Dock again, for the values shown next to settings the profile leaves alone.
+    func refreshCurrentDock() {
+        currentDock = try? previewer.captureCurrent()
+    }
+
     // MARK: - Editing
 
-    func setManaged(_ managed: Bool) {
-        guard canEdit, managed != isManaged else { return }
-        if !managed {
+    /// Whether applying the profile changes the Dock's look at all (rather than only its icons).
+    var changesLook: Bool { prefs != nil }
+
+    /// Applying the profile changes these settings; empty while the profile changes only icons.
+    var setKeys: [DockPrefs.Key] {
+        guard let prefs else { return [] }
+        return DockPrefs.Key.allCases.filter { prefs.sets($0) }
+    }
+
+    func isSet(_ key: DockPrefs.Key) -> Bool { prefs?.sets(key) ?? false }
+
+    /// "Icons only" (false) or "Icons + Dock look" (true). Going back to icons only keeps the chosen
+    /// settings aside, so switching back in the same session restores them.
+    func setChangesLook(_ changes: Bool) {
+        guard canEdit, let profileID, changes != changesLook else { return }
+        if changes {
+            commit(setAside.removeValue(forKey: profileID) ?? DockPrefs())
+        } else {
+            if let prefs, !prefs.isEmpty { setAside[profileID] = prefs }
             commit(nil)
-            return
         }
-        var seed = DockPrefs.allSystemDefaults
-        do {
-            seed = try previewer.captureCurrent().resettingAbsentKeys()
-        } catch {
-            message = Message(kind: .error, text: "Couldn't read the Dock, so every setting was left at the system default: \(Self.describe(error))")
+    }
+
+    /// Starts or stops setting one key when the profile is applied. A key that starts being set
+    /// takes the Dock's current value (or the system default, when the Dock does not store it), so
+    /// nothing changes until the user picks another value.
+    func setIncluded(_ key: DockPrefs.Key, _ include: Bool) {
+        guard canEdit, include != isSet(key) else { return }
+        var next = prefs ?? DockPrefs()
+        if include {
+            do {
+                let dock = try previewer.captureCurrent().resettingAbsentKeys()
+                currentDock = dock
+                next.take(key, from: dock)
+            } catch {
+                next.resetKeys.insert(key)
+                message = Message(kind: .error, text: "Couldn't read the Dock, so this setting starts at the system default: \(Self.describe(error))")
+            }
+        } else {
+            next.take(key, from: DockPrefs())
         }
-        commit(seed)
+        commit(next)
     }
 
     /// Applies `edit` to the preferences, clamps the result into the valid ranges and saves it.
+    /// Changing a setting the profile left alone starts setting it.
     func update(_ edit: (inout DockPrefs) -> Void) {
-        guard var next = prefs else { return }
+        guard canEdit else { return }
+        var next = prefs ?? DockPrefs()
         edit(&next)
         commit(next.clamped().normalizingResets())
     }
@@ -158,6 +226,20 @@ final class PrefsPanelViewModel: PreviewReverting {
     func resetToDefaults() {
         guard canEdit else { return }
         commit(.allSystemDefaults)
+    }
+
+    /// Sets the listed settings back to the system default; settings not listed stay unlisted.
+    func resetListedToDefaults() {
+        guard canEdit, var next = prefs else { return }
+        for key in setKeys { next.take(key, from: DockPrefs(resetKeys: [key])) }
+        commit(next)
+    }
+
+    /// Empties the list: applying the profile changes no Dock setting, but "Icons + Dock look"
+    /// stays picked.
+    func removeAll() {
+        guard canEdit, prefs != nil else { return }
+        commit(DockPrefs())
     }
 
     private func commit(_ next: DockPrefs?) {

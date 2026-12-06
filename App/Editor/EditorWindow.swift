@@ -2,30 +2,16 @@ import AppKit
 import OhMyDockCore
 import SwiftUI
 
-/// The app's one window: the profile editor (profile sidebar, Dock strip canvas, tile inspector)
-/// and, from the sidebar's Settings button, the app settings in place of a profile.
+/// The app's one window: the profile editor (profile sidebar, Dock canvas, the profile's Dock
+/// preferences in a popover from the toolbar)
+/// and, from the toolbar's Settings button, the app settings in place of a profile.
 /// Host it in a `Window(…, id: "editor")` scene.
 struct EditorWindow: View {
-    private enum Pane: Hashable { case tile, dock }
-
-    /// Why the user is leaving a screen that has a preview on the Dock.
-    private enum Departure: Identifiable {
-        case pane(Pane)
-        case profile
-
-        var id: String {
-            switch self {
-            case .pane: "pane"
-            case .profile: "profile"
-            }
-        }
-    }
-
     @State private var model: EditorViewModel
     @State private var panel: PrefsPanelViewModel
-    @State private var showsInspector = true
-    @State private var pane: Pane = .tile
-    @State private var departure: Departure?
+    @State private var showsDockPrefs = false
+    /// Another profile was picked while a Dock preview is up: ask what to do with the preview.
+    @State private var asksAboutPreview = false
     private let quit: PreviewQuitCoordinator
     private let activate: (UUID) -> Void
     private let activationBlocked: (String) -> Void
@@ -68,6 +54,19 @@ struct EditorWindow: View {
             detail
         }
         .frame(minWidth: 760, minHeight: 440)
+        .toolbar {
+            // Window-wide, so it is there on the settings page too (to leave it).
+            ToolbarItem(placement: .primaryAction) {
+                Toggle(isOn: Binding(
+                    get: { navigation.showsSettings },
+                    set: { $0 ? navigation.showSettings() : navigation.showProfiles() }
+                )) {
+                    Label("Settings", systemImage: "gearshape")
+                }
+                .keyboardShortcut(",")
+                .help("Hotkeys, launch at login, updates and URL control")
+            }
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             if panel.isPreviewing { PreviewBanner(panel: panel) }
         }
@@ -76,18 +75,17 @@ struct EditorWindow: View {
         .onChange(of: model.selectedProfile?.prefs, initial: true) { syncPanel() }
         .onChange(of: model.selectedProfileID) {
             syncPanel()
-            if panel.isPreviewing { departure = .profile }
+            if panel.isPreviewing { asksAboutPreview = true }
         }
         .onChange(of: navigation.requestedProfileID) { selectRequestedProfile() }
         .confirmationDialog(
             "Dock preview is active",
-            isPresented: Binding(get: { departure != nil }, set: { if !$0 { departure = nil } }),
-            presenting: departure
-        ) { departure in
-            Button("Revert Preview") { Task { await leave(departure, revert: true) } }
-            Button("Keep Dock Changes") { Task { await leave(departure, revert: false) } }
+            isPresented: $asksAboutPreview
+        ) {
+            Button("Revert Preview") { Task { _ = await panel.resolvePreview(revert: true) } }
+            Button("Keep Dock Changes") { Task { _ = await panel.resolvePreview(revert: false) } }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in
+        } message: {
             Text("Your Dock currently shows previewed preferences. Revert them, or keep what's on the Dock now?")
         }
         .task {
@@ -124,12 +122,8 @@ struct EditorWindow: View {
                 .navigationTitle("Settings")
                 .navigationSubtitle("")
         } else if let profile = model.selectedProfile {
-            DockCanvas(model: model, profile: profile)
+            DockCanvas(model: model, profile: profile, panel: panel, openDockPrefs: { showsDockPrefs = true })
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-                .inspector(isPresented: $showsInspector) {
-                    inspector
-                        .inspectorColumnWidth(min: 240, ideal: 280, max: 360)
-                }
             .navigationTitle(profile.name)
             .navigationSubtitle(subtitle(for: profile))
             .toolbar {
@@ -158,13 +152,15 @@ struct EditorWindow: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                            showsInspector.toggle()
-                        }
+                        showsDockPrefs.toggle()
                     } label: {
-                        Label("Inspector", systemImage: "sidebar.trailing")
+                        Label("Dock Preferences", systemImage: "dock.rectangle")
                     }
-                    .help("Show or hide the inspector")
+                    .help("Size, position and hiding of the Dock for this profile")
+                    // A popover, not a sheet: the mockup stays in view and shows each change.
+                    .popover(isPresented: $showsDockPrefs, arrowEdge: .bottom) {
+                        dockPrefsPopover
+                    }
                 }
             }
         } else {
@@ -176,38 +172,11 @@ struct EditorWindow: View {
         }
     }
 
-    /// The inspector: the selected tile, or the profile's Dock preferences. The mockup stays in view
-    /// either way, so a preference change shows up on it as you make it.
-    private var inspector: some View {
-        VStack(spacing: 0) {
-            Picker("Inspector", selection: paneBinding) {
-                Text("Tile").tag(Pane.tile)
-                Text("Dock").tag(Pane.dock)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(10)
-            Group {
-                switch pane {
-                case .tile: ItemInspector(model: model)
-                case .dock: PrefsPanelView(panel: panel)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    private var paneBinding: Binding<Pane> {
-        Binding(
-            get: { pane },
-            set: { newPane in
-                if pane == .dock, newPane != .dock, panel.isPreviewing {
-                    departure = .pane(newPane)
-                } else {
-                    pane = newPane
-                }
-            }
-        )
+    /// The profile's Dock preferences. Tiles are edited on the mockup itself (drag, Delete,
+    /// right-click).
+    private var dockPrefsPopover: some View {
+        PrefsPanelView(panel: panel)
+            .frame(width: 340, height: 480)
     }
 
     /// The popover's Edit button asked for a profile: select it once the list has it.
@@ -219,11 +188,6 @@ struct EditorWindow: View {
     private func syncPanel() {
         let profile = model.selectedProfile
         panel.bind(profileID: profile?.id, name: profile?.name, prefs: profile?.prefs)
-    }
-
-    private func leave(_ departure: Departure, revert: Bool) async {
-        guard await panel.resolvePreview(revert: revert) else { return }
-        if case .pane(let destination) = departure { pane = destination }
     }
 
     /// Offers to revert a Dock preview before the window closes. Holds the close while asking.

@@ -10,7 +10,7 @@ oh-my-dock only changes Apple's real Dock. It does not draw its own dock, replac
 
 - 🆓 Free and MIT licensed. No paid tier, no account, no analytics.
 - 💻 Requires macOS 14 (Sonoma) or later.
-- 🫥 Menu bar app. It has no Dock icon.
+- 🫥 Menu bar app. It shows a Dock icon only while one of its windows is open.
 
 ## ✨ Features
 
@@ -19,16 +19,26 @@ oh-my-dock only changes Apple's real Dock. It does not draw its own dock, replac
 - Switch from the menu bar, with a per-profile global hotkey, from the editor's **Activate** button, from the CLI, a URL, or Apple Shortcuts.
 - Rename, duplicate, and delete profiles.
 
+**📋 Menu bar popover**
+- Each profile is a card with its name and a small picture of its Dock. The active profile is marked **Active**.
+- Hover a card to show **Edit** and **Apply**. Apply asks once more on the card itself (**Cancel** / **Confirm**) and names any Dock settings the profile also changes.
+- Right-click a card for Apply, Edit, History, and Settings. Right-click anywhere else for Save, Undo, Edit Profiles, History, Settings, and Quit.
+- Small icon buttons along the bottom: save the current Dock (**+**), undo the last change, open profiles and settings, and quit.
+- Anything that opens a window closes the popover.
+
 **🎨 Visual editor**
 - Your Dock is drawn inside a MacBook mockup over your own wallpaper. Pick the MacBook model and colour, or switch to a plain strip.
-- Reorder tiles by drag and drop. Add apps, URLs, folders, files, and spacers.
-- An inspector edits the selected tile: folder view, display and sort, labels, and whether an app launches when the profile is applied.
-- The same inspector has a **Dock** tab for the profile's Dock preferences, so the mockup shows the result as you change it.
+- Reorder tiles by drag and drop. Add apps, URLs, folders, files, and spacers. Select a tile and press Delete to remove it.
+- Right-click a tile for its options: folder view, display and sort, spacer size, rename, show in Finder, copy its path, and whether an app opens when the profile is applied. Apps that open on apply carry a small play badge.
+- Hover a tile to see what it is and where it points.
+- The editor and the app's settings share one window: the gear at the top right (⌘,) switches to Settings.
 
 **⚙️ Dock preferences, per profile**
-- Icon size, magnification, position, auto-hide and its delay and speed, recent apps, running apps only, minimize effect, running indicators, launch animation, and more.
-- Live preview on your real Dock that you can revert or keep. Reset any value to the system default.
-- Leave "Manage Dock preferences" off and applying the profile leaves your Dock's preferences alone.
+- Under the Dock picture, choose what applying the profile does: **Icons only**, or **Icons + Dock look**. A line below says in plain words which settings change, for example "Also sets: Dock left · Auto-hide on".
+- The **Dock Preferences** toolbar button lists the settings this profile changes. **+ Add Setting** picks one (it starts at your Dock's current value), and **−** removes it. Everything not listed stays as it is on your Mac, so a profile can change only auto-hide, for example.
+- Available settings: icon size, magnification and magnified size, position, auto-hide with its delay and speed, minimize effect, minimize into app icon, launch animation, open-app indicators, recent apps, running apps only, and scroll to open.
+- Live preview on your real Dock that you can revert or keep. Set listed settings back to the macOS default from the **More** menu.
+- Profiles that change the Dock's look carry a sliders badge in the editor and the popover; hover it to see what changes.
 
 **🛟 Safe switching**
 - **Diff preview** shows what will be added, removed, or moved before anything changes.
@@ -42,7 +52,7 @@ oh-my-dock only changes Apple's real Dock. It does not draw its own dock, replac
 - **Apple Shortcuts (App Intents):** apply a profile, save the current Dock, list profiles, undo.
 
 **🖥️ App**
-- Menu bar app with no Dock icon. Launch at login is optional.
+- Menu bar app. While the editor or History window is open it also shows in the Dock and in ⌘-Tab, and it goes back to the menu bar when you close them. Launch at login is optional.
 - Optional daily update check against GitHub Releases.
 - Homebrew cask, with the CLI and man page linked into your PATH.
 
@@ -91,12 +101,12 @@ The command prints `OK` when the zip matches the published checksum.
 ## 🧭 Usage
 
 1. **Start.** On first launch, oh-my-dock saves your current Dock as a profile named "Default" and creates a pinned "First launch" snapshot. Nothing else changes.
-2. **Save a layout.** Arrange the Dock the way you want, then choose **Save current Dock as…** from the menu bar and name it.
-3. **Edit.** Choose **Open editor…** to rearrange tiles, add items, set Dock preferences in the **Dock** tab of the inspector, or manage profiles. Click **Activate** to apply the open profile.
-4. **Switch.** Click a profile in the menu bar. Choose **Review Changes…** to open the diff preview, then **Apply Changes**. Choose Cancel at any step to leave the Dock unchanged.
-5. **Undo.** Choose **Undo last change** in the menu bar to return to the Dock as it was before the last switch.
-6. **History.** Choose **History…** to see all snapshots, restore one, or delete one. Restoring replaces the current Dock.
-7. **Hotkeys.** In Settings, under Profile hotkeys, record a shortcut for any profile.
+2. **Save a layout.** Arrange the Dock the way you want, then click **+** in the menu bar popover and name it.
+3. **Edit.** Hover a profile card and click **Edit** (or right-click it) to open the editor. Rearrange tiles, right-click a tile for its options, choose **Icons only** or **Icons + Dock look** under the Dock picture, and add Dock settings from the **Dock Preferences** toolbar button. Click **Activate** to apply the open profile.
+4. **Switch.** Hover a profile card, click **Apply**, then **Confirm**. If the switch would quit apps, skip apps that aren't installed, or clear the Dock's recent apps, a second card says so; choose **Review Changes…** there to see the diff first. Cancel at any step leaves the Dock unchanged.
+5. **Undo.** Click the undo button in the popover (or right-click and choose Undo) to return to the Dock as it was before the last switch.
+6. **History.** Right-click in the popover and choose **History…** to see all snapshots, restore one, or delete one. Restoring replaces the current Dock.
+7. **Settings and hotkeys.** Click the gear in the popover, or the gear at the top right of the editor window. Under Profile hotkeys, record a shortcut for any profile.
 
 The Dock restarts once per switch, so icons flash briefly.
 

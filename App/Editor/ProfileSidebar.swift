@@ -63,8 +63,12 @@ struct ProfileSidebar: View {
                     if !focused, renamingID == profile.id { commitRename(profile) }
                 }
         } else {
-            Label(profile.name, systemImage: "dock.rectangle")
-                .lineLimit(1)
+            HStack(spacing: 4) {
+                Label(profile.name, systemImage: "dock.rectangle")
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                LookBadge(prefs: profile.prefs)
+            }
         }
     }
 
@@ -104,25 +108,6 @@ struct ProfileSidebar: View {
             .buttonStyle(.borderless)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            Divider()
-            Button {
-                if navigation.showsSettings { navigation.showProfiles() } else { navigation.showSettings() }
-            } label: {
-                Label("Settings", systemImage: "gearshape")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(navigation.showsSettings ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-            .background(
-                navigation.showsSettings ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear),
-                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-            )
-            .padding(6)
-            .keyboardShortcut(",")
-            .help("Hotkeys, launch at login, updates and URL control")
         }
         .background(.bar)
     }
@@ -140,5 +125,21 @@ struct ProfileSidebar: View {
     private func commitRename(_ profile: Profile) {
         renamingID = nil
         model.renameProfile(id: profile.id, to: draftName)
+    }
+}
+
+/// Marks a profile that changes the Dock's look (size, position, hiding…) as well as its icons.
+/// Hovering it lists what changes.
+struct LookBadge: View {
+    let prefs: DockPrefs?
+
+    var body: some View {
+        if DockPrefsSummary.changesLook(prefs) {
+            Image(systemName: "slider.horizontal.3")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .help("Also sets: " + DockPrefsSummary.items(prefs).joined(separator: ", "))
+                .accessibilityLabel("Changes the Dock's look")
+        }
     }
 }

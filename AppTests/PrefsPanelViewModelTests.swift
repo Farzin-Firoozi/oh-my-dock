@@ -112,28 +112,62 @@ private struct Rig {
         #expect(!rig.gate.fileLocks.isPreviewHeld())
     }
 
-    @Test func togglingOnSeedsFromDockAndOffSetsNil() {
-        let rig = Rig()
-        rig.panel.setManaged(true)
-        #expect(rig.panel.isManaged)
-        // Captured keys win; keys the Dock doesn't store are reset to the system default, not guessed.
-        #expect(rig.panel.prefs?.tileSize == 70)
-        #expect(rig.panel.prefs?.autohide == true)
-        #expect(rig.panel.prefs?.minimizeEffect == nil)
-        #expect(rig.panel.prefs?.resetKeys == Set(DockPrefs.Key.allCases).subtracting([.tileSize, .autohide]))
+    @Test func iconsOnlyClearsTheSettingsAndSwitchingBackRestoresThem() {
+        let rig = Rig(prefs: DockPrefs(autohide: true))
+        #expect(rig.panel.changesLook)
 
-        rig.panel.setManaged(false)
+        rig.panel.setChangesLook(false)
         #expect(rig.panel.prefs == nil)
         #expect(rig.saves.log.last! == nil)
-        #expect(rig.saves.log.count == 2)
+
+        rig.panel.setChangesLook(true)
+        #expect(rig.panel.prefs == DockPrefs(autohide: true))
     }
 
-    @Test func togglingOnResetsEverythingWhenDockUnreadable() {
+    @Test func choosingIconsAndLookStartsWithNothingSet() {
+        let rig = Rig()
+        rig.panel.setChangesLook(true)
+        #expect(rig.panel.changesLook)
+        #expect(rig.panel.prefs == DockPrefs())
+        #expect(rig.panel.setKeys.isEmpty)
+    }
+
+    /// The example that matters: a profile that only turns auto-hide on and leaves the rest.
+    @Test func checkingOneSettingSetsOnlyThatOneFromTheDock() {
+        let rig = Rig(live: DockPrefs(tileSize: 70, autohide: true))
+        rig.panel.setIncluded(.autohide, true)
+
+        #expect(rig.panel.prefs == DockPrefs(autohide: true))
+        #expect(rig.panel.setKeys == [.autohide])
+        #expect(rig.saves.log.last! == DockPrefs(autohide: true))
+    }
+
+    @Test func checkingASettingTheDockDoesNotStoreSetsItToTheSystemDefault() {
+        let rig = Rig(live: DockPrefs(tileSize: 70))
+        rig.panel.setIncluded(.orientation, true)
+        #expect(rig.panel.prefs?.orientation == nil)
+        #expect(rig.panel.prefs?.resetKeys == [.orientation])
+        #expect(rig.panel.isSet(.orientation))
+    }
+
+    @Test func checkingASettingWhenTheDockIsUnreadableResetsItAndReports() {
         let rig = Rig()
         FakePreviewer.Flags.shared.failCapture = true
-        rig.panel.setManaged(true)
-        #expect(rig.panel.prefs == .allSystemDefaults)
+        rig.panel.setIncluded(.tileSize, true)
+        #expect(rig.panel.prefs?.resetKeys == [.tileSize])
         #expect(rig.panel.message?.kind == .error)
+    }
+
+    @Test func uncheckingASettingLeavesItAloneAgain() {
+        let rig = Rig(prefs: DockPrefs(tileSize: 40, autohide: true, resetKeys: [.orientation]))
+        rig.panel.setIncluded(.tileSize, false)
+        rig.panel.setIncluded(.orientation, false)
+
+        #expect(rig.panel.prefs == DockPrefs(autohide: true))
+        // Unchecking the last one keeps "Icons + Dock look"; the control does not jump.
+        rig.panel.setIncluded(.autohide, false)
+        #expect(rig.panel.prefs == DockPrefs())
+        #expect(rig.panel.changesLook)
     }
 
     @Test func editsClampToValidRanges() {
@@ -153,11 +187,25 @@ private struct Rig {
         #expect(throws: Never.self) { try rig.panel.prefs?.validate() }
     }
 
-    @Test func editsWhileUnmanagedAreIgnored() {
+    @Test func listedSettingsGoBackToDefaultsWithoutAddingOthers() {
+        let rig = Rig(prefs: DockPrefs(tileSize: 40, autohide: true))
+        rig.panel.resetListedToDefaults()
+        #expect(rig.panel.prefs == DockPrefs(resetKeys: [.tileSize, .autohide]))
+        #expect(rig.panel.setKeys == [.tileSize, .autohide])
+    }
+
+    @Test func removeAllEmptiesTheListButKeepsChangingTheLook() {
+        let rig = Rig(prefs: DockPrefs(tileSize: 40, resetKeys: [.orientation]))
+        rig.panel.removeAll()
+        #expect(rig.panel.prefs == DockPrefs())
+        #expect(rig.panel.changesLook)
+    }
+
+    @Test func changingASettingOfAnIconsOnlyProfileStartsSettingIt() {
         let rig = Rig()
         rig.panel.set(\.tileSize, to: 40)
-        #expect(rig.panel.prefs == nil)
-        #expect(rig.saves.log.isEmpty)
+        #expect(rig.panel.prefs == DockPrefs(tileSize: 40))
+        #expect(rig.saves.log == [DockPrefs(tileSize: 40)])
     }
 
     @Test func captureReplacesValuesWithTheDocks() {

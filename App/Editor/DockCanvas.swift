@@ -13,6 +13,9 @@ struct DropTarget: Equatable {
 struct DockCanvas: View {
     @Bindable var model: EditorViewModel
     let profile: Profile
+    /// The profile's Dock preferences, for the "what applying changes" control and summary.
+    var panel: PrefsPanelViewModel?
+    var openDockPrefs: () -> Void = {}
     @AppStorage(MockupSettingsStore.plainStripKey) private var plainStrip = false
     @State private var addSheet: AddItemSheet?
 
@@ -35,7 +38,7 @@ struct DockCanvas: View {
             } else {
                 MacBookMockupView(model: model, profile: profile)
             }
-            Label("Drag tiles to reorder. Drop apps, folders or files from Finder to add them.", systemImage: "hand.draw")
+            Label("Drag tiles to reorder, right-click one for its options. Drop apps, folders or files from Finder to add them.", systemImage: "hand.draw")
                 .font(.callout)
                 .foregroundStyle(.secondary)
             HStack(spacing: 16) {
@@ -51,6 +54,7 @@ struct DockCanvas: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
             }
+            if let panel { appliesRow(panel) }
             if plainStrip { Spacer(minLength: 0) }
         }
         .padding(24)
@@ -65,6 +69,56 @@ struct DockCanvas: View {
         }
         .addItemSheets(model: model, sheet: $addSheet)
     }
+
+    /// What applying this profile changes: the icons only, or the Dock's look too, and if so,
+    /// which settings, in plain words.
+    private func appliesRow(_ panel: PrefsPanelViewModel) -> some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Text("Applying changes")
+                    .foregroundStyle(.secondary)
+                Picker("Applying changes", selection: Binding(
+                    get: { panel.changesLook },
+                    set: { changes in
+                        panel.setChangesLook(changes)
+                        if changes { openDockPrefs() }
+                    }
+                )) {
+                    Text("Icons only").tag(false)
+                    Text("Icons + Dock look").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+            summary(panel)
+        }
+    }
+
+    @ViewBuilder
+    private func summary(_ panel: PrefsPanelViewModel) -> some View {
+        if !panel.changesLook {
+            Text("Size, position and hiding of the Dock stay as they are on your Mac.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        } else {
+            Button(action: openDockPrefs) {
+                HStack(spacing: 6) {
+                    Image(systemName: "slider.horizontal.3")
+                        .foregroundStyle(.tint)
+                    if let line = DockPrefsSummary.line(panel.prefs) {
+                        Text("Also sets: \(line)")
+                    } else {
+                        Text("No Dock settings chosen yet. Choose them in Dock Preferences.")
+                    }
+                }
+                .font(.callout)
+                .multilineTextAlignment(.center)
+            }
+            .buttonStyle(.plain)
+            .help("Open Dock Preferences")
+        }
+    }
 }
 
 /// Apps | divider | others, with drag-to-reorder and Finder drops. Shared by the flat strip and
@@ -76,6 +130,9 @@ struct DockTilesView: View {
     var axis: Axis
     @State private var dragged: EditorItemID?
     @State private var target: DropTarget?
+    /// The tile whose label is being changed from its right-click menu.
+    @State private var renaming: EditorItemID?
+    @State private var renameDraft = ""
 
     private var stack: AnyLayout {
         axis == .horizontal ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
@@ -86,6 +143,20 @@ struct DockTilesView: View {
             strip(.apps)
             divider
             strip(.others)
+        }
+        .alert("Rename Tile", isPresented: Binding(
+            get: { renaming != nil },
+            set: { if !$0 { renaming = nil } }
+        )) {
+            TextField("Label", text: $renameDraft)
+            Button("Rename") {
+                if let id = renaming { model.setLabel(renameDraft, for: id) }
+                renaming = nil
+            }
+            .keyboardShortcut(.defaultAction)
+            Button("Cancel", role: .cancel) { renaming = nil }
+        } message: {
+            Text("Leave it empty to use the name of what the tile points at.")
         }
     }
 
@@ -121,10 +192,18 @@ struct DockTilesView: View {
                     return NSItemProvider(object: "oh-my-dock-tile" as NSString)
                 }
                 .onDrop(of: [.fileURL, .plainText], delegate: dropDelegate(section: section, slot: index, extent: style.extent(for: item)))
+                .help(TileDescription.tooltip(for: item))
                 .contextMenu {
-                    Button("Remove", systemImage: "trash", role: .destructive) {
-                        withAnimation(reorderSpring) { model.removeItem(id) }
-                    }
+                    TileMenu(
+                        model: model,
+                        id: id,
+                        item: item,
+                        rename: {
+                            renameDraft = TileDescription.label(of: item)
+                            renaming = id
+                        },
+                        remove: { withAnimation(reorderSpring) { model.removeItem(id) } }
+                    )
                 }
                 .transition(.scale(scale: 0.6).combined(with: .opacity))
             }

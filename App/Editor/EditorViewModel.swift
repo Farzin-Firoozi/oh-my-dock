@@ -408,6 +408,30 @@ final class EditorViewModel {
         }
     }
 
+    /// Whether an app tile is launched when its profile is applied. Other tiles are left alone.
+    @discardableResult
+    func setLaunchOnSwitch(_ launch: Bool, for id: EditorItemID) -> Bool {
+        updateItem(id) { item in
+            if case .app(var ref) = item { ref.launchOnSwitch = launch; item = .app(ref) }
+        }
+    }
+
+    /// Resizes a spacer tile. Other tiles are left alone.
+    @discardableResult
+    func setSpacerKind(_ kind: SpacerKind, for id: EditorItemID) -> Bool {
+        updateItem(id) { item in
+            if case .spacer = item { item = .spacer(kind) }
+        }
+    }
+
+    /// Changes how a folder tile shows its contents. Other tiles are left alone.
+    @discardableResult
+    func updateFolder(_ id: EditorItemID, _ edit: (inout FolderItem) -> Void) -> Bool {
+        updateItem(id) { item in
+            if case .folder(var folder) = item { edit(&folder); item = .folder(folder) }
+        }
+    }
+
     // MARK: - Dock preferences
 
     /// Sets or clears (`nil`: leave the Dock's preferences alone) a profile's Dock preferences.

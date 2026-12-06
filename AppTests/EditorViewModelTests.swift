@@ -469,6 +469,62 @@ private func makeModel(_ profiles: [Profile] = []) async -> (EditorViewModel, Fa
     }
 
 
+    // MARK: Tile right-click menu
+
+    @Test func launchOnApplyIsSetOnAppTilesAndSaved() async {
+        let (model, store) = await makeModel([Profile(name: "Work", apps: [app("Safari")])])
+        let id = model.itemIDs(in: .apps)[0]
+
+        #expect(model.setLaunchOnSwitch(true, for: id))
+        await model.flush()
+
+        guard case .app(let ref)? = await store.saved[model.selectedProfileID!]?.apps.first else {
+            Issue.record("expected app tile"); return
+        }
+        #expect(ref.launchOnSwitch)
+    }
+
+    @Test func tileMenuSettersLeaveOtherKindsOfTileAlone() async {
+        let (model, _) = await makeModel([Profile(name: "Work", apps: [app("Safari")])])
+        let id = model.itemIDs(in: .apps)[0]
+
+        model.setSpacerKind(.small, for: id)
+        model.updateFolder(id) { $0.view = .grid }
+
+        #expect(model.item(id) == app("Safari"))
+    }
+
+    @Test func spacerSizeAndFolderOptionsAreSaved() async {
+        let (model, store) = await makeModel([
+            Profile(name: "Work", apps: [.spacer(.normal)], others: [.folder(FolderItem(path: "/tmp/Stuff"))]),
+        ])
+        let spacer = model.itemIDs(in: .apps)[0]
+        let folder = model.itemIDs(in: .others)[0]
+
+        model.setSpacerKind(.flex, for: spacer)
+        model.updateFolder(folder) { $0.display = .stack; $0.view = .list; $0.sort = .dateAdded }
+        await model.flush()
+
+        let saved = await store.saved[model.selectedProfileID!]
+        #expect(saved?.apps == [.spacer(.flex)])
+        guard case .folder(let stored)? = saved?.others.first else {
+            Issue.record("expected folder tile"); return
+        }
+        #expect(stored.display == .stack)
+        #expect(stored.view == .list)
+        #expect(stored.sort == .dateAdded)
+    }
+
+    @Test func tileTooltipsNameTheTileAndWhereItPoints() {
+        let folder = DockItem.folder(FolderItem(path: "/Users/me/Downloads"))
+        #expect(TileDescription.tooltip(for: folder) == "Downloads\n/Users/me/Downloads")
+        #expect(TileDescription.tooltip(for: .spacer(.flex)) == "Flexible spacer")
+        #expect(TileDescription.path(of: folder) == "/Users/me/Downloads")
+        #expect(TileDescription.path(of: .spacer(.normal)) == nil)
+        #expect(TileDescription.canRename(folder))
+        #expect(!TileDescription.canRename(.spacer(.small)))
+    }
+
     // MARK: Store-change echoes and conflicts
 
     /// The watcher fires for the editor's own save (and for snapshots, the active-profile record…).

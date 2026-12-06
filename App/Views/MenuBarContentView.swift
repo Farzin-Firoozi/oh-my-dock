@@ -329,7 +329,16 @@ private struct ProfileCard: View {
                 if isConfirming { confirmRow } else { titleRow }
             }
             .frame(height: Self.rowHeight)
-            MiniDock(layout: ProfilePreviewLayout(profile: profile, limit: Self.tileLimit))
+            if isConfirming, let line = DockPrefsSummary.line(profile.prefs, limit: 3) {
+                // Said before the click that commits, not only in the editor.
+                Label("Also sets \(line)", systemImage: "slider.horizontal.3")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, minHeight: MiniDock.iconSize + 8, alignment: .leading)
+            } else {
+                MiniDock(layout: ProfilePreviewLayout(profile: profile, limit: Self.tileLimit))
+            }
         }
         .padding(.horizontal, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -359,6 +368,7 @@ private struct ProfileCard: View {
             Text(profile.name)
                 .font(.callout.weight(.semibold))
                 .lineLimit(1)
+            LookBadge(prefs: profile.prefs)
             if isActive {
                 Label("Active", systemImage: "checkmark")
                     .font(.caption2.weight(.semibold))

@@ -2,62 +2,104 @@ import OhMyDockCore
 import SwiftUI
 
 /// Grouped form for the selected profile's Dock preferences, with capture, reset and live preview.
+/// The Dock settings the selected profile changes, as a list the user adds to and removes from.
+/// Only listed settings change when the profile is applied; everything else stays as it is.
 struct PrefsPanelView: View {
     @Bindable var panel: PrefsPanelViewModel
     /// Where controls sit for a key with no value. Display only, never saved.
     private let shown = DockPrefs.displayDefaults
 
+    /// The settings, grouped as the Add menu lists them.
+    private static let groups: [(String, [DockPrefs.Key])] = [
+        ("Size", [.tileSize, .magnification, .largeSize]),
+        ("Position & Hiding", [.orientation, .autohide, .autohideDelay, .autohideTimeModifier]),
+        ("Behavior", [.minimizeEffect, .minimizeToApplication, .launchAnimation, .showProcessIndicators, .showRecents, .staticOnly, .scrollToOpen]),
+    ]
+
     var body: some View {
         Form {
-            Section {
-                Toggle("Manage Dock preferences in this profile", isOn: Binding(
-                    get: { panel.isManaged },
-                    set: { panel.setManaged($0) }
-                ))
-            } footer: {
-                Text("When off, applying this profile leaves your Dock's size, position and behavior as they are.")
-            }
-
             if let message = panel.message {
                 Section { MessageRow(message: message) { panel.dismissMessage() } }
             }
 
-            if let prefs = panel.prefs {
-                sizeSection(prefs)
-                positionSection(prefs)
-                behaviorSection(prefs)
-                toolsSection
+            Section {
+                if panel.setKeys.isEmpty {
+                    Text("Nothing yet. Add a setting to change it when this profile is applied.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(panel.setKeys, id: \.self) { key in
+                        HStack(spacing: 8) {
+                            control(for: key)
+                            Button {
+                                withAnimation(.snappy) { panel.setIncluded(key, false) }
+                            } label: {
+                                Image(systemName: "minus.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Remove. Applying the profile leaves this as it is on your Mac.")
+                            .accessibilityLabel("Remove \(DockPrefsSummary.title(key))")
+                        }
+                    }
+                }
+                addMenu
+            } header: {
+                Text("When applied, this profile changes")
+            } footer: {
+                Text("Everything else stays as it is on your Mac.")
             }
+
+            toolsSection
         }
         .formStyle(.grouped)
-        .animation(.snappy, value: panel.isManaged)
+        .animation(.snappy, value: panel.setKeys)
+        .onAppear { panel.refreshCurrentDock() }
     }
 
-    // MARK: - Sections
-
-    private func sizeSection(_ prefs: DockPrefs) -> some View {
-        Section("Size") {
-            PrefSlider(
-                title: "Icon size", help: "Size of Dock icons.",
-                value: prefs.tileSize ?? shown.tileSize!, isSystemDefault: prefs.resetKeys.contains(.tileSize), range: DockPrefs.Key.tileSize.allowedRange!, step: 1,
-                format: { "\(Int($0)) pt" }
-            ) { panel.set(\.tileSize, to: $0) }
-            Toggle("Magnification", isOn: flag(\.magnification, prefs.magnification ?? shown.magnification!))
-                .systemDefaultNote(prefs.resetKeys.contains(.magnification))
-                .help("Enlarge icons under the pointer.")
-            PrefSlider(
-                title: "Magnified size", help: "Icon size under the pointer when magnification is on.",
-                value: prefs.largeSize ?? shown.largeSize!, isSystemDefault: prefs.resetKeys.contains(.largeSize), range: DockPrefs.Key.largeSize.allowedRange!, step: 1,
-                format: { "\(Int($0)) pt" }
-            ) { panel.set(\.largeSize, to: $0) }
-            .disabled(prefs.magnification != true)
+    private var addMenu: some View {
+        Menu {
+            ForEach(Self.groups, id: \.0) { group in
+                let available = group.1.filter { !panel.isSet($0) }
+                if !available.isEmpty {
+                    Section(group.0) {
+                        ForEach(available, id: \.self) { key in
+                            Button(DockPrefsSummary.title(key)) { panel.setIncluded(key, true) }
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button("Add All, as the Dock Is Now") { panel.captureFromDock() }
+                .disabled(panel.isPreviewing)
+        } label: {
+            Label("Add Setting", systemImage: "plus")
         }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .disabled(panel.setKeys.count == DockPrefs.Key.allCases.count)
+        .help("Pick a setting this profile should change. It starts at the value your Dock uses now.")
     }
 
-    private func positionSection(_ prefs: DockPrefs) -> some View {
-        Section("Position & Hiding") {
+    // MARK: - Controls
+
+    @ViewBuilder
+    private func control(for key: DockPrefs.Key) -> some View {
+        switch key {
+        case .tileSize:
+            slider(key, \.tileSize, title: "Icon size", help: "Size of Dock icons.", step: 1) { "\(Int($0)) pt" }
+        case .largeSize:
+            slider(key, \.largeSize, title: "Magnified size", help: "Icon size under the pointer. Used when magnification is on.", step: 1) { "\(Int($0)) pt" }
+        case .autohideDelay:
+            slider(key, \.autohideDelay, title: "Show delay", help: "How long the pointer rests at the edge before the Dock appears. Used when auto-hide is on.", step: 0.05) {
+                $0.formatted(.number.precision(.fractionLength(2))) + " s"
+            }
+        case .autohideTimeModifier:
+            slider(key, \.autohideTimeModifier, title: "Animation time", help: "How long the Dock takes to slide in and out. Lower is faster. Used when auto-hide is on.", step: 0.05) {
+                $0.formatted(.number.precision(.fractionLength(2))) + " s"
+            }
+        case .orientation:
             Picker("Position on screen", selection: Binding(
-                get: { prefs.orientation ?? shown.orientation! },
+                get: { value(\.orientation) },
                 set: { panel.set(\.orientation, to: $0) }
             )) {
                 Text("Left").tag(DockPrefs.Orientation.left)
@@ -65,67 +107,74 @@ struct PrefsPanelView: View {
                 Text("Right").tag(DockPrefs.Orientation.right)
             }
             .pickerStyle(.segmented)
-            .systemDefaultNote(prefs.resetKeys.contains(.orientation))
-            Toggle("Automatically hide and show the Dock", isOn: flag(\.autohide, prefs.autohide ?? shown.autohide!))
-                .systemDefaultNote(prefs.resetKeys.contains(.autohide))
-            Group {
-                PrefSlider(
-                    title: "Show delay", help: "How long the pointer rests at the edge before the Dock appears.",
-                    value: prefs.autohideDelay ?? shown.autohideDelay!, isSystemDefault: prefs.resetKeys.contains(.autohideDelay), range: DockPrefs.Key.autohideDelay.allowedRange!, step: 0.05,
-                    format: { $0.formatted(.number.precision(.fractionLength(2))) + " s" }
-                ) { panel.set(\.autohideDelay, to: $0) }
-                PrefSlider(
-                    title: "Animation time", help: "How long the Dock takes to slide in and out. Lower is faster.",
-                    value: prefs.autohideTimeModifier ?? shown.autohideTimeModifier!, isSystemDefault: prefs.resetKeys.contains(.autohideTimeModifier), range: DockPrefs.Key.autohideTimeModifier.allowedRange!, step: 0.05,
-                    format: { $0.formatted(.number.precision(.fractionLength(2))) + " s" }
-                ) { panel.set(\.autohideTimeModifier, to: $0) }
-            }
-            .disabled(prefs.autohide != true)
-        }
-    }
-
-    private func behaviorSection(_ prefs: DockPrefs) -> some View {
-        Section("Behavior") {
+            .systemDefaultNote(isReset(key))
+        case .minimizeEffect:
             Picker("Minimize windows using", selection: Binding(
-                get: { prefs.minimizeEffect ?? shown.minimizeEffect! },
+                get: { value(\.minimizeEffect) },
                 set: { panel.set(\.minimizeEffect, to: $0) }
             )) {
                 Text("Genie effect").tag(DockPrefs.MinimizeEffect.genie)
                 Text("Scale effect").tag(DockPrefs.MinimizeEffect.scale)
                 Text("Suck effect").tag(DockPrefs.MinimizeEffect.suck)
             }
-            .systemDefaultNote(prefs.resetKeys.contains(.minimizeEffect))
-            Toggle("Minimize windows into application icon", isOn: flag(\.minimizeToApplication, prefs.minimizeToApplication ?? shown.minimizeToApplication!))
-                .systemDefaultNote(prefs.resetKeys.contains(.minimizeToApplication))
-            Toggle("Animate opening applications", isOn: flag(\.launchAnimation, prefs.launchAnimation ?? shown.launchAnimation!))
-                .systemDefaultNote(prefs.resetKeys.contains(.launchAnimation))
-            Toggle("Show indicators for open applications", isOn: flag(\.showProcessIndicators, prefs.showProcessIndicators ?? shown.showProcessIndicators!))
-                .systemDefaultNote(prefs.resetKeys.contains(.showProcessIndicators))
-            Toggle("Show suggested and recent apps", isOn: flag(\.showRecents, prefs.showRecents ?? shown.showRecents!))
-                .systemDefaultNote(prefs.resetKeys.contains(.showRecents))
-            Toggle("Show only running applications", isOn: flag(\.staticOnly, prefs.staticOnly ?? shown.staticOnly!))
-                .systemDefaultNote(prefs.resetKeys.contains(.staticOnly))
-                .help("Hides every icon that isn't open. Useful for presentations.")
-            Toggle("Scroll to open stacks and windows", isOn: flag(\.scrollToOpen, prefs.scrollToOpen ?? shown.scrollToOpen!))
-                .systemDefaultNote(prefs.resetKeys.contains(.scrollToOpen))
-                .help("Scrolling up over an icon opens its stack or shows its windows.")
+            .systemDefaultNote(isReset(key))
+        case .magnification:
+            toggle(key, \.magnification, "Magnification", help: "Enlarge icons under the pointer.")
+        case .autohide:
+            toggle(key, \.autohide, "Automatically hide and show the Dock")
+        case .minimizeToApplication:
+            toggle(key, \.minimizeToApplication, "Minimize windows into application icon")
+        case .launchAnimation:
+            toggle(key, \.launchAnimation, "Animate opening applications")
+        case .showProcessIndicators:
+            toggle(key, \.showProcessIndicators, "Show indicators for open applications")
+        case .showRecents:
+            toggle(key, \.showRecents, "Show suggested and recent apps")
+        case .staticOnly:
+            toggle(key, \.staticOnly, "Show only running applications", help: "Hides every icon that isn't open. Useful for presentations.")
+        case .scrollToOpen:
+            toggle(key, \.scrollToOpen, "Scroll to open stacks and windows", help: "Scrolling up over an icon opens its stack or shows its windows.")
         }
+    }
+
+    private func slider(
+        _ key: DockPrefs.Key,
+        _ keyPath: WritableKeyPath<DockPrefs, Double?>,
+        title: String,
+        help: String,
+        step: Double,
+        format: @escaping (Double) -> String
+    ) -> some View {
+        PrefSlider(
+            title: title, help: help,
+            value: value(keyPath), isSystemDefault: isReset(key), range: key.allowedRange!, step: step,
+            format: format
+        ) { panel.set(keyPath, to: $0) }
+    }
+
+    private func toggle(_ key: DockPrefs.Key, _ keyPath: WritableKeyPath<DockPrefs, Bool?>, _ title: String, help: String? = nil) -> some View {
+        Toggle(title, isOn: flag(keyPath))
+            .systemDefaultNote(isReset(key))
+            .help(help ?? "")
     }
 
     private var toolsSection: some View {
         Section {
             HStack {
-                Button("Capture from Current Dock", systemImage: "arrow.down.doc") { panel.captureFromDock() }
-                    .disabled(panel.isPreviewing)
-                    .help("Replace these values with the ones your Dock uses right now.")
-                Button("Reset to Defaults", systemImage: "arrow.counterclockwise") { panel.resetToDefaults() }
-                    .help("Remove these settings from the Dock so macOS uses its own defaults.")
+                Menu("More") {
+                    Button("Set Listed Settings to macOS Defaults") { panel.resetListedToDefaults() }
+                        .disabled(panel.setKeys.isEmpty)
+                    Button("Remove All", role: .destructive) { panel.removeAll() }
+                        .disabled(panel.setKeys.isEmpty)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
                 Spacer()
                 Button(panel.isPreviewing ? "Update Preview" : "Preview on Dock", systemImage: "eye") {
                     Task { await panel.preview() }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(panel.isBusy)
+                .disabled(panel.isBusy || panel.setKeys.isEmpty)
             }
             if let busy = panel.gate.current, panel.isWorking {
                 HStack(spacing: 8) {
@@ -134,12 +183,23 @@ struct PrefsPanelView: View {
                 }
             }
         } footer: {
-            Text("Preview applies only these preferences to your Dock (it restarts once). You can revert it at any time.")
+            Text("Preview puts only the listed settings on your Dock (it restarts once). You can revert it at any time.")
         }
     }
 
-    private func flag(_ keyPath: WritableKeyPath<DockPrefs, Bool?>, _ current: Bool) -> Binding<Bool> {
-        Binding(get: { current }, set: { panel.set(keyPath, to: $0) })
+    // MARK: - Helpers
+
+    /// The profile's value, else the Dock's current one, else where macOS starts.
+    private func value<T>(_ keyPath: KeyPath<DockPrefs, T?>) -> T {
+        panel.prefs?[keyPath: keyPath] ?? panel.currentDock?[keyPath: keyPath] ?? shown[keyPath: keyPath]!
+    }
+
+    private func isReset(_ key: DockPrefs.Key) -> Bool {
+        panel.prefs?.resetKeys.contains(key) ?? false
+    }
+
+    private func flag(_ keyPath: WritableKeyPath<DockPrefs, Bool?>) -> Binding<Bool> {
+        Binding(get: { value(keyPath) }, set: { panel.set(keyPath, to: $0) })
     }
 }
 
