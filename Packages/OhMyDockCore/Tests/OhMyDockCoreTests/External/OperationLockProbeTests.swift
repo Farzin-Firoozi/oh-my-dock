@@ -59,6 +59,11 @@ import Testing
             time.sleep(4)
             """,
         ]
+        // Not `waitUntilExit()`: it spins the calling thread's run loop, and after an `await` this
+        // test may be on another thread than the one that launched the process, where the
+        // wake-up never arrives.
+        let (exits, exit) = AsyncStream<Void>.makeStream()
+        process.terminationHandler = { _ in exit.finish() }
         try process.run()
         let probe = try OperationLock(supportRoot: root)
         for _ in 0..<50 where !probe.isOperationHeld() {
@@ -67,7 +72,7 @@ import Testing
         #expect(probe.isOperationHeld())
 
         process.terminate()
-        process.waitUntilExit()
+        for await _ in exits {}
         }
     }
 }
