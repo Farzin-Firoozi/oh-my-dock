@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.4.0
+
+**Menu bar popover**
+- Redesigned: one card per profile with its name and a small picture of its Dock, on a plain background.
+- Hover a card for **Edit** and **Apply**; Apply asks once more on the card (**Cancel** / **Confirm**) and names any Dock settings the profile also changes.
+- Right-click menus on cards and on the popover. The toolbar is now small icon buttons (save, undo, profiles and settings, quit); History moved to the right-click menu.
+- Opening any window from the popover closes it.
+
+**Editor**
+- Settings now live in the editor window, behind a gear at the top right (⌘,). The separate Settings window is gone.
+- The tile inspector is replaced by a right-click menu on each tile: folder display, view and sort; spacer size; rename; show in Finder; copy path; remove. Hover shows what a tile is.
+- "Open when profile is applied" works (it was stuck disabled); apps set to open carry a badge.
+- Dock preferences open in a popover from the toolbar. Choose **Icons only** or **Icons + Dock look** under the Dock picture; a line says which settings change.
+- Dock settings are added one by one, so a profile can change only auto-hide and leave the rest alone. Profiles that change the Dock's look carry a badge.
+- While the editor or History is open, the app shows in the Dock and in ⌘-Tab.
+
+**Fixes**
+- Hotkeys, Shortcuts and `ohmydock://` URLs work right after launch, before the popover is ever opened.
+- Quitting waits (up to 20 s) for a running Dock change to finish or roll back instead of cutting it off.
+- The app's own operations no longer overlap: in-process locks are now really exclusive.
+- After a Dock restart the app waits for the new Dock before checking the result, and copes with a Dock that is already restarting.
+- Hung `dockutil` or `defaults` commands time out instead of blocking forever.
+- Editor: no false "changed on disk" conflicts from its own saves; a Dock-preferences change no longer hides another program's edit; Activate waits for pending saves and refuses after a failed save.
+- The active profile badge stays correct after applies and History restores; Undo skips snapshots already used by another process.
+- Declining URL consent returns an x-error callback; the Dock preview lock is released when a preview fails to start; Save can't be pressed twice.
+
 ## 0.3.0
 
 - **`ohmydock` CLI**: headless control of profiles and the Dock (`list`, `show`, `current`, `apply`, `save`, `delete`, `rename`, `duplicate`, `undo`, snapshots/history, `restore`, `export`, `import`, `status`, `doctor`, `version`, shell `completions`). JSON envelope (`schemaVersion` 1), documented exit codes, `--dry-run` apply, quit flags requiring explicit `--allow-quit` and `--yes`.
